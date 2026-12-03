@@ -4,6 +4,8 @@ Contributions are welcome. This project is small on purpose: the whole
 gate is readable in one sitting, and every claim is measured. Keep it
 that way.
 
+All contributors are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Before you start
 
 - Read `ARCHITECTURE.md` and `README.md`. The threat model in
