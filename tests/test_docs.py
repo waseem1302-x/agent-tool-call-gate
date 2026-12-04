@@ -46,7 +46,18 @@ def test_contributing_md_covers_tests_and_lint():
 
 
 def test_new_docs_have_no_em_or_en_dashes():
-    for name in ("SECURITY.md", "CONTRIBUTING.md", "docs/API.md"):
+    for name in (
+        "SECURITY.md",
+        "CONTRIBUTING.md",
+        "CODE_OF_CONDUCT.md",
+        "docs/API.md",
+    ):
         text = _read(name)
         assert "\u2014" not in text, f"{name} contains an em dash"
         assert "\u2013" not in text, f"{name} contains an en dash"
+
+
+def test_code_of_conduct_exists():
+    path = ROOT / "CODE_OF_CONDUCT.md"
+    assert path.is_file(), "CODE_OF_CONDUCT.md is missing at repo root"
+    assert path.read_text(encoding="utf-8").strip(), "CODE_OF_CONDUCT.md is empty"
