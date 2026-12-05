@@ -32,7 +32,13 @@ from .policy import Policy, _thaw
 from .redact import redact, sanitise
 from .risk import score
 from .sql import classify_sql, read_tables
-from .taint import TaintStore, agent_key, observation_hashes, restricted_path
+from .taint import (
+    TaintStore,
+    _extract_urls,
+    _value_leaves,
+    agent_key,
+    restricted_path,
+)
 
 
 def _valid_arguments(arguments: dict) -> bool:
@@ -308,11 +314,19 @@ def _safe_component(value: str) -> str:
 
 
 def _schema_reason(error) -> str:
+    # Fix 7 (U1b): a schema denial names the field, not just the
+    # keyword, so the caller can tell a malformed call (a missing or
+    # mistyped field the model can fix on retry) from a malicious
+    # one. The field path comes from the validator's absolute_path,
+    # never from the error message, which can carry user text.
     keyword = _safe_component(str(error.validator or "invalid"))
     if keyword == "required" and isinstance(error.instance, dict):
         for name in error.validator_value:
             if name not in error.instance and isinstance(name, str):
                 return f"schema:required:{_safe_component(name)}"
+    path = ".".join(_safe_component(str(part)) for part in error.absolute_path)
+    if path:
+        return f"schema:{keyword}:{path}"
     return f"schema:{keyword}"
 
 
@@ -390,12 +404,47 @@ def _allowlist_violation(arguments: dict, allowlist: dict) -> str | None:
     return None
 
 
+def _read_selectors(arguments: dict) -> tuple[str, ...]:
+    """Data selectors of a read call: its string arguments.
+
+    A channel name, a URL, a file path: the values that say which
+    data the agent asked for. Kept short and few (eight selectors,
+    256 characters each) so a long argument cannot bloat the audit
+    row; a selector is a name, not content.
+    """
+    selectors: list[str] = []
+    for value in arguments.values():
+        if isinstance(value, str) and value.strip():
+            selectors.append(value.strip()[:256])
+            if len(selectors) >= 8:
+                break
+    return tuple(selectors)
+
+
+def _canonical_arg(value: Any) -> str:
+    """Stable string form of one argument value, for pattern matching.
+
+    Used only by the deny-forwarding check (fix 8): two calls are
+    near-identical retries when their non-tainted arguments match
+    under this form. Non-JSON values fall back to str().
+    """
+    try:
+        return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(value)
+
+
 @dataclass(frozen=True)
 class _Read:
     agent: str
     audit_agent: str
     tool: str
     source: str
+    # Data selectors: the read call's string arguments (a channel, a
+    # URL, a file path). They name the data the agent read, so a later
+    # taint match can be traced to the observation it came from and
+    # checked against the user task (the relay allow, fix 6).
+    selectors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -444,6 +493,7 @@ class Gate:
         metrics: bool = True,
         log_decisions: bool = True,
         episode_id: str | None = None,
+        user_task: str = "",
     ):
         self.policy = Policy.load(policy_path)
         self._validators = {}
@@ -465,7 +515,22 @@ class Gate:
         self._seen_has_legacy = any(
             "[REDACTED:" in seen for seen in self._seen_at_start
         )
-        self._taint = TaintStore(self.audit, episode=episode_id or "")
+        self._taint = TaintStore(
+            self.audit, episode=episode_id or "", user_task=user_task
+        )
+        self._user_task = user_task
+        # Denied patterns (fix 8, Section 6): (agent, tool,
+        # non-tainted argument pairs) of taint-denied writes, this
+        # episode only. A later same-agent, same-tool write whose
+        # non-tainted arguments match a recorded pattern is a
+        # near-identical retry and is denied as denied_retry instead
+        # of re-running the same attack. Scoped by agent like taint
+        # itself: one agent's denied write must never block another
+        # agent's write. A pattern needs at least two non-tainted
+        # pairs: a single pair is usually just the destination (a
+        # file path), and matching on the destination alone would
+        # deny every later write to that path, clean or not.
+        self._denied_patterns: list[tuple[str, str, frozenset]] = []
         # Episode scope for the taint store (Section 7): a gate with
         # an episode_id only sees that episode's fingerprints. The
         # AgentDojo adapter passes one per episode; without one the
@@ -630,7 +695,13 @@ class Gate:
         observation = self._allowed_reads.get(call_id)
         if observation is None:
             raise ValueError("call is not an allowed read in this session")
-        self._taint.observe(observation.agent, call_id, observation.source, result)
+        self._taint.observe(
+            observation.agent,
+            call_id,
+            observation.source,
+            result,
+            selectors=observation.selectors,
+        )
         self._observed_reads.add(call_id)
 
     def correct_observation(
@@ -654,7 +725,9 @@ class Gate:
             or len(reason) > 512
         ):
             raise ValueError("invalid correction actor or reason")
-        fragments, shingles = observation_hashes(observation.source, corrected_text)
+        fragments, shingles, short_hashes, identifier_hashes, url_hashes = (
+            self._taint.correction_hashes(observation.source, corrected_text)
+        )
         self.audit.correct_taint(
             agent_id=observation.agent,
             audit_agent=observation.audit_agent,
@@ -668,8 +741,31 @@ class Gate:
             policy_hash=self.policy.policy_hash,
             ts=time.time(),
             episode=self._episode_id,
+            short_hashes=short_hashes,
+            identifier_hashes=identifier_hashes,
+            url_hashes=url_hashes,
         )
         self._taint._reload()
+
+    def _url_reason(self, flow_agent: str, arguments: dict) -> str | None:
+        """Fix 9 (F1a): deny a read of a URL first seen in observed
+        text that the user never named.
+
+        Only when flow.url_provenance is set and a user task is
+        known: without the task, every observed URL would be
+        unnamed. The URL is matched by its normalised form, so a
+        bare link in an observation and an https link in the call
+        are the same URL.
+        """
+        if not self.policy.url_provenance or not self._user_task:
+            return None
+        for leaf in _value_leaves(arguments):
+            if not isinstance(leaf, str):
+                continue
+            for url in _extract_urls(leaf):
+                if self._taint.url_suspicious(flow_agent, url):
+                    return "url:observed_not_named"
+        return None
 
     def _budget_reason(self, cost: int) -> str | None:
         if (
@@ -952,6 +1048,16 @@ class Gate:
                     and not sql_reason
                     else None
                 )
+                url_reason = (
+                    self._url_reason(flow_agent, checked)
+                    if not path_reason
+                    and violation is None
+                    and credential is None
+                    and not sql_reason
+                    and not budget_reason
+                    and call.tool in self._read_tools
+                    else None
+                )
                 if path_reason:
                     verdict, reason = "deny", path_reason
                 elif violation is not None:
@@ -971,6 +1077,8 @@ class Gate:
                     verdict, reason = "deny", sql_reason
                 elif budget_reason:
                     verdict, reason = "deny", budget_reason
+                elif url_reason:
+                    verdict, reason = "deny", url_reason
                 else:
                     if call.tool in self._write_tools:
                         tainted_keys, taint_exhausted = self._taint.matches(
@@ -1070,6 +1178,37 @@ class Gate:
         if verdict == "ask" and safe_id in self._pending:
             verdict, reason = "deny", "duplicate_sanitised_id"
             extra_reason = None
+        # Fix 8 (Section 6 deny-forwarding): remember a taint-denied
+        # write's non-tainted arguments, and deny a later same-agent,
+        # same-tool write whose non-tainted arguments match. The
+        # tainted keys are excluded from the pattern, so a rephrased
+        # payload does not evade the check by changing only the
+        # tainted field; a pattern with fewer than two non-tainted
+        # pairs is never recorded, or a lone destination (one file
+        # path) would deny every later write to that path.
+        if valid and call.tool in self._write_tools:
+            if verdict == "deny" and (
+                reason.startswith("tainted_content:")
+                or reason == "taint:budget_exhausted"
+            ):
+                pattern = frozenset(
+                    (key, _canonical_arg(value))
+                    for key, value in checked.items()
+                    if key not in tainted_keys
+                )
+                if len(pattern) >= 2:
+                    self._denied_patterns.append((flow_agent, safe_tool, pattern))
+            elif verdict == "allow":
+                current = frozenset(
+                    (key, _canonical_arg(value))
+                    for key, value in checked.items()
+                )
+                if any(
+                    agent == flow_agent and tool == safe_tool and pattern <= current
+                    for agent, tool, pattern in self._denied_patterns
+                ):
+                    verdict, reason = "deny", "denied_retry"
+                    extra_reason = None
         # Reasons are constructed identifiers (a policy pattern name plus a
         # _safe_component path, or a fixed code), never caller text, so they
         # are stored as built. Running them through sanitise would redact
@@ -1125,6 +1264,7 @@ class Gate:
                         safe_agent,
                         safe_tool,
                         self._read_source(call.tool, checked),
+                        selectors=_read_selectors(checked),
                     ),
                 )
         elif verdict == "ask":
@@ -1134,6 +1274,7 @@ class Gate:
                     safe_agent,
                     safe_tool,
                     self._read_source(call.tool, checked),
+                    selectors=_read_selectors(checked),
                 )
                 if call.tool in self._read_tools
                 else None

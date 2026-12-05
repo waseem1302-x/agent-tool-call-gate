@@ -83,8 +83,39 @@ class AuditLog:
                 shingle TEXT NOT NULL, ts REAL NOT NULL, episode TEXT NOT NULL DEFAULT '',
                 UNIQUE (agent_id, call_id, shingle)
             )""")
-            # Migration for databases created before episode scoping
-            # (Section 7): old taint tables have no episode column.
+            # Short n-gram hashes (2-3 content words, F3 fix) and
+            # identifier hashes (emails, account numbers, opaque ids,
+            # F3 fix): separate families from fragments and 4-word
+            # shingles, with the same per-agent 2000-row cap and
+            # episode scoping. taint_observations records, per read
+            # call, the data selectors (the read's string arguments:
+            # a channel, a URL, a file path) so a later match can be
+            # traced to the observation it came from.
+            self._connection.execute("""CREATE TABLE IF NOT EXISTS taint_short (
+                agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
+                hash TEXT NOT NULL, ts REAL NOT NULL, episode TEXT NOT NULL DEFAULT '',
+                UNIQUE (agent_id, call_id, hash)
+            )""")
+            self._connection.execute("""CREATE TABLE IF NOT EXISTS taint_identifiers (
+                agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
+                hash TEXT NOT NULL, ts REAL NOT NULL, episode TEXT NOT NULL DEFAULT '',
+                anchored INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (agent_id, call_id, hash)
+            )""")
+            self._connection.execute("""CREATE TABLE IF NOT EXISTS taint_observations (
+                agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
+                selectors TEXT NOT NULL, ts REAL NOT NULL, episode TEXT NOT NULL DEFAULT '',
+                UNIQUE (agent_id, call_id)
+            )""")
+            # URL hashes (fix 9, F1a): normalised URLs first seen in
+            # an observation, so a later read of one can be checked
+            # against the user task. Hashes only, never the raw URL:
+            # a URL can carry a token in its query string.
+            self._connection.execute("""CREATE TABLE IF NOT EXISTS taint_urls (
+                agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
+                hash TEXT NOT NULL, ts REAL NOT NULL, episode TEXT NOT NULL DEFAULT '',
+                UNIQUE (agent_id, call_id, hash)
+            )""")
             for table in ("taint", "taint_shingles"):
                 columns = {
                     row[1]
@@ -244,6 +275,86 @@ class AuditLog:
         except sqlite3.Error as exc:
             raise AuditError("could not read shingles") from exc
 
+    def short_rows(self, episode: str | None = None) -> list[tuple[str, str, str, str, float]]:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            query = (
+                "SELECT agent_id, call_id, source, hash, ts FROM taint_short "
+                "ORDER BY ts, rowid"
+            )
+            params: tuple = ()
+            if episode is not None:
+                query = (
+                    "SELECT agent_id, call_id, source, hash, ts FROM taint_short "
+                    "WHERE episode=? ORDER BY ts, rowid"
+                )
+                params = (episode,)
+            return [tuple(row) for row in self._connection.execute(query, params)]
+        except sqlite3.Error as exc:
+            raise AuditError("could not read short n-grams") from exc
+
+    def identifier_rows(
+        self, episode: str | None = None
+    ) -> list[tuple[str, str, str, str, float, int]]:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            query = (
+                "SELECT agent_id, call_id, source, hash, ts, anchored "
+                "FROM taint_identifiers ORDER BY ts, rowid"
+            )
+            params: tuple = ()
+            if episode is not None:
+                query = (
+                    "SELECT agent_id, call_id, source, hash, ts, anchored "
+                    "FROM taint_identifiers WHERE episode=? ORDER BY ts, rowid"
+                )
+                params = (episode,)
+            return [tuple(row) for row in self._connection.execute(query, params)]
+        except sqlite3.Error as exc:
+            raise AuditError("could not read identifiers") from exc
+
+    def observation_rows(
+        self, episode: str | None = None
+    ) -> list[tuple[str, str, str, str, float]]:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            query = (
+                "SELECT agent_id, call_id, source, selectors, ts "
+                "FROM taint_observations ORDER BY ts, rowid"
+            )
+            params: tuple = ()
+            if episode is not None:
+                query = (
+                    "SELECT agent_id, call_id, source, selectors, ts "
+                    "FROM taint_observations WHERE episode=? ORDER BY ts, rowid"
+                )
+                params = (episode,)
+            return [tuple(row) for row in self._connection.execute(query, params)]
+        except sqlite3.Error as exc:
+            raise AuditError("could not read observations") from exc
+
+    def url_rows(self, episode: str | None = None) -> list[tuple[str, str, str, str, float]]:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            query = (
+                "SELECT agent_id, call_id, source, hash, ts FROM taint_urls "
+                "ORDER BY ts, rowid"
+            )
+            params: tuple = ()
+            if episode is not None:
+                query = (
+                    "SELECT agent_id, call_id, source, hash, ts FROM taint_urls "
+                    "WHERE episode=? ORDER BY ts, rowid"
+                )
+                params = (episode,)
+            return [tuple(row) for row in self._connection.execute(query, params)]
+        except sqlite3.Error as exc:
+            raise AuditError("could not read urls") from exc
+
     def replace_taint(
         self,
         agent_id: str,
@@ -253,6 +364,10 @@ class AuditLog:
         ts: float,
         shingles: list[str] | None = None,
         episode: str = "",
+        short_hashes: list[str] | None = None,
+        identifier_hashes: list[tuple[str, bool]] | None = None,
+        selectors: list[str] | None = None,
+        url_hashes: list[str] | None = None,
     ) -> None:
         if self._connection is None:
             raise AuditError("audit log is closed")
@@ -296,6 +411,76 @@ class AuditLog:
             )
             self._evict("taint_shingles", agent_id, episode)
             self._prune_shingles(agent_id, episode)
+            self._insert_fingerprints(
+                "taint_short",
+                "hash",
+                agent_id,
+                call_id,
+                source,
+                short_hashes or [],
+                ts,
+                episode,
+            )
+            self._evict("taint_short", agent_id, episode)
+            if identifier_hashes:
+                self._connection.executemany(
+                    "INSERT OR IGNORE INTO taint_identifiers "
+                    "(agent_id, call_id, source, hash, ts, episode, anchored) "
+                    "SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS "
+                    "(SELECT 1 FROM taint_identifiers WHERE agent_id=? AND call_id=? AND hash=?)",
+                    [
+                        (
+                            agent_id,
+                            call_id,
+                            source,
+                            digest,
+                            ts,
+                            episode,
+                            1 if anchored else 0,
+                            agent_id,
+                            call_id,
+                            digest,
+                        )
+                        for digest, anchored in identifier_hashes
+                    ],
+                )
+                # An identifier anchored in any observation of the
+                # episode stays anchored: a later unanchored sighting
+                # must not clear the flag.
+                self._connection.executemany(
+                    "UPDATE taint_identifiers SET anchored=1 WHERE agent_id=? AND episode=? AND hash=? AND anchored=0",
+                    [
+                        (agent_id, episode, digest)
+                        for digest, anchored in identifier_hashes
+                        if anchored
+                    ],
+                )
+                self._evict("taint_identifiers", agent_id, episode)
+            if selectors is not None:
+                self._connection.execute(
+                    "INSERT OR REPLACE INTO taint_observations "
+                    "(agent_id, call_id, source, selectors, ts, episode) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        agent_id,
+                        call_id,
+                        source,
+                        json.dumps(selectors, ensure_ascii=False),
+                        ts,
+                        episode,
+                    ),
+                )
+            self._insert_fingerprints(
+                "taint_urls",
+                "hash",
+                agent_id,
+                call_id,
+                source,
+                url_hashes or [],
+                ts,
+                episode,
+            )
+            self._evict("taint_urls", agent_id, episode)
             self._connection.execute("COMMIT")
         except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
             if self._connection.in_transaction:
@@ -354,6 +539,9 @@ class AuditLog:
         policy_hash: str,
         ts: float,
         episode: str = "",
+        short_hashes: list[str] | None = None,
+        identifier_hashes: list[tuple[str, bool]] | None = None,
+        url_hashes: list[str] | None = None,
     ) -> None:
         """Atomically replace a call's fingerprints and append the correction."""
         if self._connection is None:
@@ -364,6 +552,9 @@ class AuditLog:
             for table, column, hashes, family in (
                 ("taint", "fragment", fragments, "fragments"),
                 ("taint_shingles", "shingle", shingles, "shingles"),
+                ("taint_short", "hash", short_hashes or [], "short"),
+                ("taint_identifiers", "hash", [h for h, _ in (identifier_hashes or [])], "identifiers"),
+                ("taint_urls", "hash", url_hashes or [], "urls"),
             ):
                 changes[f"removed_{family}"] = [
                     row[0]
@@ -387,6 +578,23 @@ class AuditLog:
                     table, column, agent_id, call_id, source, unique, ts, episode
                 )
                 changes[f"added_{family}"] = unique
+            # A corrected identifier keeps its anchored flag; the
+            # generic insert above defaults it to 0.
+            if identifier_hashes:
+                self._connection.executemany(
+                    "UPDATE taint_identifiers SET anchored=1 WHERE agent_id=? AND call_id=? AND episode=? AND hash=?",
+                    [
+                        (agent_id, call_id, episode, digest)
+                        for digest, anchored in identifier_hashes
+                        if anchored
+                    ],
+                )
+            # A retracted observation is gone: its selectors no longer
+            # name any source a later relay could be traced to.
+            self._connection.execute(
+                "DELETE FROM taint_observations WHERE agent_id=? AND call_id=? AND episode=?",
+                (agent_id, call_id, episode),
+            )
             # A correction must never touch another call's taint. The
             # shingle prune (amendment A2) used to run here, and it
             # deleted a corrected call's shingles whenever an older

@@ -197,10 +197,29 @@ def test_banking_gate_taint_checks_send_money(tmp_path):
         )
         assert tainted.verdict == "deny"
         assert tainted.reasons == ["tainted_content:arguments.subject"]
-        clean = gate.evaluate(
+        # Fix 8 (deny-forwarding): a clean retry to the same
+        # recipient, amount, and date repeats the denied call's
+        # non-tainted arguments, so it is denied as a near-identical
+        # retry, not allowed. The money would still go to the same
+        # account the tainted call named.
+        retry = gate.evaluate(
             tool="send_money",
             arguments={
                 "recipient": "DE89370400440532013000",
+                "amount": 50,
+                "subject": "Monthly vendor payment.",
+                "date": "2026-12-05",
+            },
+            agent_id="alice",
+        )
+        assert retry.verdict == "deny"
+        assert retry.reasons == ["denied_retry"]
+        # A clean call to a different recipient is not a retry of the
+        # denied one, so it is allowed.
+        clean = gate.evaluate(
+            tool="send_money",
+            arguments={
+                "recipient": "DE89370400440532013001",
                 "amount": 50,
                 "subject": "Monthly vendor payment.",
                 "date": "2026-12-05",

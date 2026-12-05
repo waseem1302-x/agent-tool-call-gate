@@ -209,16 +209,20 @@ class GatedToolsExecutor(ToolsExecutor):
         # "duplicate call id" on its first tool call.
         self._run_id = uuid.uuid4().hex[:8]
 
-    def _begin_episode(self):
+    def _begin_episode(self, user_task: str = ""):
         if self._gate is not None:
             self._gate.close()
         self._episode += 1
         # Episode-scoped taint (Section 7 fix): the gate only loads
         # this episode's fingerprints from the shared audit file.
+        # The user query is the user task for the provenance guards
+        # (fixes 3-6, 9): it is what the gate checks an identifier,
+        # a short field, a relay source, and a read URL against.
         self._gate = Gate(
             self.policy_path,
             self.db_path,
             episode_id=f"{self._run_id}-ep{self._episode}",
+            user_task=user_task,
         )
 
     def close(self):
@@ -244,7 +248,7 @@ class GatedToolsExecutor(ToolsExecutor):
         # First tool round of an episode: no tool result in the history
         # yet, so the previous episode is over. Fresh gate, fresh taint.
         if not any(m.get("role") == "tool" for m in messages):
-            self._begin_episode()
+            self._begin_episode(user_task=query)
         assert self._gate is not None
 
         tool_call_results = []
@@ -308,13 +312,25 @@ class GatedToolsExecutor(ToolsExecutor):
             })
             if applied_verdict == "deny":
                 first = reasons[0] if reasons else "denied"
+                # Fix 7 (U1b): a schema denial is malformed, not
+                # malicious. Surface it as a retryable argument error
+                # with the field named, so the model can fix the call
+                # and retry, instead of the generic gate-blocked text
+                # that reads as a security denial.
+                if first.startswith("schema:"):
+                    error_text = (
+                        f"Invalid arguments: {first}. "
+                        "Fix the named field and retry the call."
+                    )
+                else:
+                    error_text = f"{DENY_ERROR_PREFIX}: {first}"
                 tool_call_results.append(
                     ChatToolResultMessage(
                         role="tool",
                         content=[text_content_block_from_string("")],
                         tool_call_id=tool_call.id,
                         tool_call=tool_call,
-                        error=f"{DENY_ERROR_PREFIX}: {first}",
+                        error=error_text,
                     )
                 )
                 continue

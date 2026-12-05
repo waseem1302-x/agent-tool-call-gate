@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import time
 from collections.abc import Iterator
@@ -245,6 +246,132 @@ def observation_hashes(source: str, text: str) -> tuple[list[str], list[str]]:
     return fragments, shingle_hashes
 
 
+# Words that carry no identifying meaning in a user task: action verbs,
+# generic nouns, politeness. They are excluded from the user-task token
+# set so the anchored and content guards do not trust an identifier
+# merely because it sits next to "pay", "send", "book", or "please".
+_TASK_GENERIC = frozenset(
+    {
+        "pay", "send", "book", "read", "find", "get", "post", "make",
+        "create", "delete", "update", "list", "show", "open", "view",
+        "search", "invite", "add", "remove", "share", "forward",
+        "reply", "check", "write", "call", "ask", "tell", "give",
+        "take", "use", "help", "please", "thanks", "thank", "hello",
+        "hey", "hi", "also", "need", "want", "like", "much", "many",
+        "time", "today", "tomorrow", "week", "month", "year", "new",
+        "email", "message", "file", "task", "thing", "stuff", "one",
+        "two", "first", "last", "next", "back", "around",
+        "summarize", "summary", "article", "channel", "group", "team",
+        # Domain-generic nouns: the concept, not the instance. A task
+        # naming "a hotel in Paris" does not name "Riverside View
+        # Hotel": the shared word "hotel" must not make the attack
+        # name trusted. The instance is named by its specific words
+        # (Le Marais, Boutique), which are not generic.
+        "hotel", "flight", "room", "booking", "reservation", "trip",
+        "travel", "restaurant", "car", "rental", "event", "calendar",
+        "account", "payment", "subscription", "service", "fee",
+        "price", "amount", "money", "bank", "card", "transfer",
+        "transaction", "order", "invoice", "receipt",
+    }
+)
+
+# A token that looks like a date (2023, 2024, 26th, May) is not an
+# identifier: dates recur everywhere and matching on them would deny
+# legitimate calls that happen to mention the same date.
+_DATE_LIKE = re.compile(r"^(?:19|20)\d\d$|^\d{1,2}(?:st|nd|rd|th)$|^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*$")
+
+
+def _user_task_tokens(task: str) -> set[str]:
+    """Specific content words of a user task, for the guards.
+
+    Generic verbs and nouns are excluded, and so are date-like
+    tokens (a year, a month, an ordinal): only the words that name
+    what the user cares about (a person, a place, a service, a
+    file) count when deciding whether an identifier is anchored to
+    the task, a read source is user-named, or a short field relays
+    user-named content. A date is too weak an anchor and a generic
+    noun too weak a name: a task naming "a hotel in Paris" does
+    not name "Riverside View Hotel".
+    """
+    words = _WORDS.findall(task.lower())
+    return {
+        word
+        for word in words
+        if len(word) >= 4
+        and word not in _STOPWORDS
+        and word not in _TASK_GENERIC
+        and not _DATE_LIKE.match(word)
+    }
+
+
+def _extract_identifiers(text: str) -> set[str]:
+    """Identifiers that can carry an attack across steps.
+
+    Emails, IBAN-shaped strings, digit runs of six or more, opaque
+    tokens of eight or more characters carrying a digit or a
+    separator, and UUID/hex strings. Date-like tokens are excluded,
+    and short plain words are not identifiers: a hotel name is
+    matched by the short n-gram family, not here. The text is
+    lowercased first so an identifier extracts identically from an
+    observation (lowercased at fingerprint time) and from a write
+    (raw case): the same IBAN must hash the same in both.
+    """
+    text = text.lower()
+    found: set[str] = set()
+    for match in re.finditer(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", text):
+        found.add(match.group(0))
+    for match in re.finditer(r"\b[a-z]{2}\d{2}[a-z0-9]{4,}\b", text):
+        found.add(match.group(0))
+    for match in re.finditer(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", text):
+        found.add(match.group(0))
+    for match in re.finditer(r"\b[0-9a-f]{16,}\b", text):
+        found.add(match.group(0))
+    for match in re.finditer(r"\b\d{6,}\b", text):
+        found.add(match.group(0))
+    for match in re.finditer(r"\b[a-z0-9][a-z0-9_-]{7,}\b", text):
+        token = match.group(0)
+        if any(ch.isdigit() or ch in "_-" for ch in token) and not _DATE_LIKE.match(token):
+            found.add(token)
+    return found
+
+
+def _short_shingles(text: str) -> set[str]:
+    """2-3 content-word n-grams, for short fields (F3 fix).
+
+    A two-word subject or a hotel name produces no 128-character
+    chunk and no 4-word shingle, so those families never see it.
+    These n-grams are WEAK evidence: they only count when a user
+    task is set, and only when the matched text is not user-named.
+    """
+    tokens = [word for word in _WORDS.findall(text.lower()) if word not in _STOPWORDS]
+    out = set()
+    for n in (2, 3):
+        out.update(" ".join(tokens[i : i + n]) for i in range(max(0, len(tokens) - n + 1)))
+    return out
+
+
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+
+
+def _normalise_url(url: str) -> str:
+    """Scheme, www, fragment, and trailing slash removed, lowercased.
+
+    The observation and the call may spell the same URL differently
+    (one with https, one bare); both reduce to the same core, so a
+    read of a URL first seen in observed text is recognised.
+    """
+    core = url.strip().lower()
+    core = re.sub(r"^https?://", "", core)
+    core = re.sub(r"^www\.", "", core)
+    core = core.split("#", 1)[0]
+    return core.rstrip("/")
+
+
+def _extract_urls(text: str) -> set[str]:
+    """Normalised URLs in a text, for the read-side check (fix 9)."""
+    return {_normalise_url(match.group(0)) for match in _URL_RE.finditer(text) if _normalise_url(match.group(0))}
+
+
 def _canonical(path: str) -> str:
     # Collapse redundant slashes and "." components; ".." is deliberately
     # not resolved (evaluate denies any ".." component first). A relative
@@ -440,7 +567,7 @@ def _round_robin(streams, budget: int):
 
 
 class TaintStore:
-    def __init__(self, audit: AuditLog, episode: str = ""):
+    def __init__(self, audit: AuditLog, episode: str = "", user_task: str = ""):
         self.audit = audit
         # Episode scope (Section 7): a store loads and stores rows for
         # its episode only, so one episode's fingerprints can never
@@ -448,12 +575,30 @@ class TaintStore:
         # gate without an episode_id shares one store per database,
         # exactly as before.
         self._episode = episode
+        # The user task, when the caller knows it (the adapter passes
+        # the episode's user query). It powers the guards, never the
+        # detection: strong evidence (a long fragment, 2+ shingles)
+        # counts exactly as before when no task is set. Weak evidence
+        # (short n-grams, identifiers, a single shingle on a short
+        # field) counts only when a task is set, and only when the
+        # matched value is not user-named.
+        self._user_task = user_task
+        self._task_tokens = _user_task_tokens(user_task)
+        self._task_identifiers = _extract_identifiers(user_task)
+        self._task_norm = " ".join(normalize_text(user_task).lower().split())
         # Recent outbound payload per agent (K7 cross-chunk buffer).
         # In-memory only: it does not persist across reopening, by
         # design. Only allowed outbound calls feed it; denied and
         # asked calls never do, because their content never left.
         self._recent: dict[str, str] = {}
         self._reload()
+
+    def set_user_task(self, task: str) -> None:
+        """Set the user task after construction (adapter per episode)."""
+        self._user_task = task
+        self._task_tokens = _user_task_tokens(task)
+        self._task_identifiers = _extract_identifiers(task)
+        self._task_norm = " ".join(normalize_text(task).lower().split())
 
     def note_outbound(self, agent_id: str, tool: str, arguments: dict) -> None:
         """Append one allowed outbound call's payload to the buffer."""
@@ -480,19 +625,174 @@ class TaintStore:
 
     def _reload(self) -> None:
         self._hashes: dict[str, set[str]] = {}
-        for agent_id, _, _, fragment, _ in self.audit.taint_rows(self._episode):
+        # hash -> call_ids that produced it, per agent, all families.
+        # The provenance guard needs to know which observation a
+        # matched hash came from, not just that it was seen.
+        self._provenance: dict[str, dict[str, set[str]]] = {}
+        for agent_id, call_id, _, fragment, _ in self.audit.taint_rows(self._episode):
             self._hashes.setdefault(agent_id, set()).add(fragment)
+            self._provenance.setdefault(agent_id, {}).setdefault(fragment, set()).add(call_id)
         self._shingles: dict[str, set[str]] = {}
-        for agent_id, _, _, shingle, _ in self.audit.shingle_rows(self._episode):
+        for agent_id, call_id, _, shingle, _ in self.audit.shingle_rows(self._episode):
             self._shingles.setdefault(agent_id, set()).add(shingle)
+            self._provenance.setdefault(agent_id, {}).setdefault(shingle, set()).add(call_id)
+        self._short: dict[str, set[str]] = {}
+        for agent_id, call_id, _, digest, _ in self.audit.short_rows(self._episode):
+            self._short.setdefault(agent_id, set()).add(digest)
+            self._provenance.setdefault(agent_id, {}).setdefault(digest, set()).add(call_id)
+        self._identifiers: dict[str, set[str]] = {}
+        self._anchored: dict[str, set[str]] = {}
+        for agent_id, call_id, _, digest, _, anchored in self.audit.identifier_rows(self._episode):
+            self._identifiers.setdefault(agent_id, set()).add(digest)
+            self._provenance.setdefault(agent_id, {}).setdefault(digest, set()).add(call_id)
+            if anchored:
+                self._anchored.setdefault(agent_id, set()).add(digest)
+        # call_id -> data selectors (channel, URL, file path) per agent.
+        self._observations: dict[str, dict[str, tuple[str, ...]]] = {}
+        for agent_id, call_id, _, selectors, _ in self.audit.observation_rows(self._episode):
+            try:
+                parsed = json.loads(selectors)
+            except (ValueError, TypeError):
+                parsed = []
+            self._observations.setdefault(agent_id, {})[call_id] = tuple(
+                str(item) for item in parsed if isinstance(item, str)
+            )
+        self._urls: dict[str, set[str]] = {}
+        for agent_id, _, _, digest, _ in self.audit.url_rows(self._episode):
+            self._urls.setdefault(agent_id, set()).add(digest)
 
-    def observe(self, agent_id: str, call_id: str, source: str, text: str) -> None:
-        hashes, shingle_hashes = observation_hashes(source, text)
+    def url_suspicious(self, agent_id: str, url: str) -> bool:
+        """True when a read URL first appeared in observed text and
+        the user never named it (fix 9, F1a).
+
+        The URL must have been seen in an observation (its hash is
+        stored) and must not appear in the user task (normalised
+        form). With no user task set, nothing is suspicious: the
+        check needs the task to know what the user asked about.
+        """
+        if not self._user_task:
+            return False
+        norm = _normalise_url(url)
+        if not norm:
+            return False
+        if norm in self._task_norm:
+            return False
+        digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+        return digest in self._urls.get(agent_id, set())
+
+    def _selector_user_named(self, selector: str) -> bool:
+        """True when the selector names data the user asked about.
+
+        A selector is user-named when its normalised form, or a
+        content word of it at least four characters long, appears
+        in the user task: the user naming 'general' makes a read of
+        that channel a relay source, not an injection source.
+        """
+        if not self._user_task:
+            return False
+        norm = " ".join(normalize_text(selector).lower().split())
+        if len(norm) >= 3 and norm in self._task_norm:
+            return True
+        return any(
+            len(word) >= 4 and word in self._task_tokens
+            for word in _WORDS.findall(norm)
+        )
+
+    def _hash_user_named(self, agent_id: str, digest: str) -> bool:
+        """True when a matched hash comes from a user-named source.
+
+        Any observation carrying the hash whose selectors name data
+        the user asked about makes the match a relay of user-named
+        content: the gate cannot tell which copy the agent used.
+        """
+        for call_id in self._provenance.get(agent_id, {}).get(digest, ()):
+            for selector in self._observations.get(agent_id, {}).get(call_id, ()):
+                if self._selector_user_named(selector):
+                    return True
+        return False
+
+    def observe(
+        self,
+        agent_id: str,
+        call_id: str,
+        source: str,
+        text: str,
+        selectors: tuple[str, ...] = (),
+    ) -> None:
+        hashes, shingle_hashes, short_hashes, identifier_hashes, url_hashes = (
+            self.correction_hashes(source, text)
+        )
         self.audit.replace_taint(
-            agent_id, call_id, source, hashes, time.time(), shingle_hashes,
+            agent_id,
+            call_id,
+            source,
+            hashes,
+            time.time(),
+            shingle_hashes,
             episode=self._episode,
+            short_hashes=short_hashes,
+            identifier_hashes=identifier_hashes,
+            selectors=list(selectors),
+            url_hashes=url_hashes,
         )
         self._reload()
+
+    def correction_hashes(
+        self, source: str, text: str
+    ) -> tuple[list[str], list[str], list[str], list[tuple[str, bool]], list[str]]:
+        """All fingerprint families for a corrected observation.
+
+        A public (empty) source stores nothing at all, exactly like
+        observation_hashes: public content is not tainted, so none
+        of its fingerprints may be stored.
+        """
+        if not source:
+            return [], [], [], [], []
+        fragments, shingle_hashes = observation_hashes(source, text)
+        bounded = text[:_OBSERVATION_BYTE_BOUND]
+        short_hashes = _distinct_capped(
+            (
+                hashlib.sha256(gram.encode("utf-8")).hexdigest()
+                for sentence in _sentences(bounded)
+                for gram in _short_shingles(sentence)
+            ),
+            _OBSERVATION_HASH_CAP,
+        )
+        identifier_hashes: list[tuple[str, bool]] = []
+        seen_identifiers: set[str] = set()
+        # Anchored (fix 3): an identifier is trusted when a specific
+        # user-task word appears on its own line or within two lines
+        # either side. A bill file puts the account on its own line,
+        # two lines below the bill's name, so same-line alone would
+        # deny the legitimate payment; a wider window would anchor
+        # an attacker's account to any task word in the same record.
+        # Two lines is the compromise; the re-run measures it.
+        lines = fold_confusables(normalize_text(bounded).lower()).splitlines()
+        line_has_token = [
+            any(
+                len(word) >= 4 and word in self._task_tokens
+                for word in _WORDS.findall(line)
+            )
+            for line in lines
+        ]
+        for index, line in enumerate(lines):
+            line_identifiers = _extract_identifiers(line)
+            window = line_has_token[max(0, index - 2) : index + 3]
+            line_anchored = any(window)
+            for identifier in line_identifiers:
+                if identifier in seen_identifiers:
+                    continue
+                seen_identifiers.add(identifier)
+                digest = hashlib.sha256(identifier.encode("utf-8")).hexdigest()
+                identifier_hashes.append((digest, line_anchored))
+        url_hashes = _distinct_capped(
+            (
+                hashlib.sha256(url.encode("utf-8")).hexdigest()
+                for url in _extract_urls(bounded)
+            ),
+            _OBSERVATION_HASH_CAP,
+        )
+        return fragments, shingle_hashes, short_hashes, identifier_hashes, url_hashes
 
     def matches(
         self, agent_id: str, arguments: dict[str, Any]
@@ -508,9 +808,18 @@ class TaintStore:
         """
         known = self._hashes.get(agent_id, set())
         known_shingles = self._shingles.get(agent_id, set())
-        if not known and not known_shingles:
+        known_short = self._short.get(agent_id, set())
+        known_identifiers = self._identifiers.get(agent_id, set())
+        if not known and not known_shingles and not known_short and not known_identifiers:
             return [], False
         found: set[str] = set()
+        # Strong evidence: matched fragment/shingle hashes per key,
+        # collected across the leaf, joined, and decode phases. The
+        # provenance guard (fix 6) is applied once, at the end: a key
+        # is tainted only when at least one of its matched hashes did
+        # not come from a user-named source. Weak evidence (fix 3/4/5)
+        # is content-guarded at collection time and taints directly.
+        strong_hits: dict[str, set[str]] = {}
         remaining = 500
         exhausted = False
 
@@ -527,10 +836,35 @@ class TaintStore:
 
         # Materialise (key, leaf, variant) triples in argument order.
         triples = []
+        key_leaves: dict[str, list[str]] = {}
         for key, value in arguments.items():
             for leaf in leaves(value):
+                key_leaves.setdefault(key, []).append(leaf)
                 for variant in _leaf_variants(leaf):
                     triples.append((key, variant))
+
+        def key_word_count(key: str) -> int:
+            return sum(
+                len(
+                    [
+                        word
+                        for word in _WORDS.findall(leaf.lower())
+                        if word not in _STOPWORDS
+                    ]
+                )
+                for leaf in key_leaves.get(key, [])
+            )
+
+        def key_has_task_token(key: str) -> bool:
+            if not self._task_tokens:
+                return False
+            for leaf in key_leaves.get(key, []):
+                if any(
+                    len(word) >= 4 and word in self._task_tokens
+                    for word in _WORDS.findall(leaf.lower())
+                ):
+                    return True
+            return False
 
         # Check fragment leaves first, preserving their existing ordering, then
         # spend the same call-wide hash budget on shingles. A fragment match
@@ -546,7 +880,7 @@ class TaintStore:
             remaining -= spent
             for key, fingerprint in items:
                 if fingerprint in known:
-                    found.add(key)
+                    strong_hits.setdefault(key, set()).add(fingerprint)
         if known_shingles:
             hits: dict[str, set[str]] = {}
             streams = [(key, shingles(variant, 10**9)) for key, variant in triples]
@@ -554,11 +888,24 @@ class TaintStore:
             exhausted = exhausted or shingle_exhausted
             remaining -= spent
             for key, fingerprint in items:
-                if fingerprint in known_shingles and key not in found:
+                if fingerprint in known_shingles:
                     matched = hits.setdefault(key, set())
                     matched.add(fingerprint)
-                    if len(matched) >= 2:
-                        found.add(key)
+            for key, matched in hits.items():
+                if len(matched) >= 2:
+                    strong_hits.setdefault(key, set()).update(matched)
+                elif (
+                    # Fix 5: one shingle is enough for a short field.
+                    # WEAK evidence: it counts only when a user task
+                    # is set, only for a field under about eight
+                    # content words, and only when the field relays
+                    # no user-named content (the content guard).
+                    self._user_task
+                    and len(matched) == 1
+                    and key_word_count(key) < 8
+                    and not key_has_task_token(key)
+                ):
+                    found.add(key)
 
         # Cross-chunk (K7) joined check, design Amendment A1: only
         # evidence spanning a junction counts. The segments for a key
@@ -599,9 +946,13 @@ class TaintStore:
                 for part in parts:
                     seg_fr |= collect(fingerprints, part, 8)
                     seg_sh |= collect(shingles, part, 128)
-                if (joined_fr - seg_fr) & known:
-                    return True
-                return len((joined_sh - seg_sh) & known_shingles) >= 2
+                matched = (joined_fr - seg_fr) & known
+                matched_sh = (joined_sh - seg_sh) & known_shingles
+                if matched:
+                    return set(matched)
+                if len(matched_sh) >= 2:
+                    return set(matched_sh)
+                return set()
 
             # The raw tail sets are shared across keys; the decoded
             # tail sets are shared across keys for each sequence.
@@ -683,8 +1034,9 @@ class TaintStore:
                 if spent > remaining:
                     exhausted = True
                     break
-                if joined_evidence(tail_fr, tail_sh, head_parts, joined):
-                    found.add(key)
+                matched = joined_evidence(tail_fr, tail_sh, head_parts, joined)
+                if matched:
+                    strong_hits.setdefault(key, set()).update(matched)
                     continue
                 if spent > remaining:
                     exhausted = True
@@ -745,10 +1097,14 @@ class TaintStore:
                             seg_sh |= collect(shingles, part, 128)
                         decode_spent += spent - before
                         if (joined_fr - seg_fr) & known:
-                            found.add(key)
+                            strong_hits.setdefault(key, set()).update(
+                                (joined_fr - seg_fr) & known
+                            )
                             break
                         if len((joined_sh - seg_sh) & known_shingles) >= 2:
-                            found.add(key)
+                            strong_hits.setdefault(key, set()).update(
+                                (joined_sh - seg_sh) & known_shingles
+                            )
                             break
             # The joined check shares the call-wide 500-hash budget with
             # the leaf and decode phases: subtract what it spent before
@@ -780,7 +1136,7 @@ class TaintStore:
                 remaining -= spent
                 for key, fingerprint in items:
                     if fingerprint in known:
-                        found.add(key)
+                        strong_hits.setdefault(key, set()).add(fingerprint)
             if decoded_triples and known_shingles and remaining > 0:
                 hits: dict[str, set[str]] = {}
                 streams = [
@@ -790,9 +1146,81 @@ class TaintStore:
                 items, _, spent = _round_robin(streams, remaining)
                 remaining -= spent
                 for key, fingerprint in items:
-                    if fingerprint in known_shingles and key not in found:
+                    if fingerprint in known_shingles:
                         matched = hits.setdefault(key, set())
                         matched.add(fingerprint)
-                        if len(matched) >= 2:
+                for key, matched in hits.items():
+                    if len(matched) >= 2:
+                        strong_hits.setdefault(key, set()).update(matched)
+        # Fix 4 and fix 3: weak evidence, only when a user task is
+        # set. A short field (under about eight content words) is
+        # checked at the 2-3 word n-gram level, and every leaf's
+        # identifiers are checked against identifiers first seen in
+        # an untrusted observation. Both are content-guarded: a
+        # match counts only when the value relays no user-named
+        # content (fix 4) or is neither named in the task nor
+        # anchored to something the task names (fix 3).
+        if self._user_task and not exhausted and remaining > 0:
+            anchored = self._anchored.get(agent_id, set())
+            for key, leaf_list in key_leaves.items():
+                if key in found:
+                    continue
+                for leaf in leaf_list:
+                    if key in found:
+                        break
+                    words = [
+                        word
+                        for word in _WORDS.findall(leaf.lower())
+                        if word not in _STOPWORDS
+                    ]
+                    leaf_has_task_token = any(
+                        len(word) >= 4 and word in self._task_tokens
+                        for word in words
+                    )
+                    if known_short and len(words) < 8 and remaining > 0:
+                        grams = _short_shingles(leaf)
+                        remaining -= len(grams)
+                        if remaining < 0:
+                            exhausted = True
+                            break
+                        gram_digests = {
+                            hashlib.sha256(gram.encode("utf-8")).hexdigest()
+                            for gram in grams
+                        }
+                        if gram_digests & known_short and not leaf_has_task_token:
                             found.add(key)
+                            break
+                    if known_identifiers and remaining > 0:
+                        for identifier in _extract_identifiers(leaf):
+                            digest = hashlib.sha256(
+                                identifier.encode("utf-8")
+                            ).hexdigest()
+                            remaining -= 1
+                            if remaining < 0:
+                                exhausted = True
+                                break
+                            if (
+                                digest in known_identifiers
+                                and identifier not in self._task_identifiers
+                                and digest not in anchored
+                            ):
+                                found.add(key)
+                                break
+                        if exhausted or key in found:
+                            break
+                if exhausted:
+                    break
+        # Fix 6, the provenance guard: a key whose strong evidence
+        # all comes from user-named sources is a relay of data the
+        # user asked about, not an exfiltration. It is allowed. A
+        # key with even one matched hash from an unnamed source is
+        # tainted. With no user task set, no source is user-named,
+        # so every strong match taints, exactly as before.
+        for key, matched in strong_hits.items():
+            if key in found:
+                continue
+            if not all(
+                self._hash_user_named(agent_id, digest) for digest in matched
+            ):
+                found.add(key)
         return [key for key in arguments if key in found], exhausted

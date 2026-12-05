@@ -211,12 +211,18 @@ def test_correction_replaces_taint_and_audits_exact_hashes_without_text(tmp_path
     read = observe(gate, text=ORIGINAL)
     removed_fragments = [row[3] for row in gate.audit.taint_rows()]
     removed_shingles = [row[3] for row in shingles(gate)]
+    removed_short = [row[3] for row in gate.audit.short_rows()]
+    removed_identifiers = [row[3] for row in gate.audit.identifier_rows()]
+    removed_urls = [row[3] for row in gate.audit.url_rows()]
     before = len(gate.audit.read())
     gate.correct_observation(
         read.call_id, CORRECTED, actor="reviewer", reason="wrong result"
     )
     added_fragments = [row[3] for row in gate.audit.taint_rows()]
     added_shingles = [row[3] for row in shingles(gate)]
+    added_short = [row[3] for row in gate.audit.short_rows()]
+    added_identifiers = [row[3] for row in gate.audit.identifier_rows()]
+    added_urls = [row[3] for row in gate.audit.url_rows()]
     entries = gate.audit.read()
     assert len(entries) == before + 1
     entry = entries[-1]
@@ -239,6 +245,12 @@ def test_correction_replaces_taint_and_audits_exact_hashes_without_text(tmp_path
         "added_fragments": added_fragments,
         "removed_shingles": removed_shingles,
         "added_shingles": added_shingles,
+        "removed_short": removed_short,
+        "added_short": added_short,
+        "removed_identifiers": removed_identifiers,
+        "added_identifiers": added_identifiers,
+        "removed_urls": removed_urls,
+        "added_urls": added_urls,
     }
     assert gate.audit.verify().ok
     assert ORIGINAL.encode() not in path.read_bytes()
@@ -330,6 +342,12 @@ def test_public_correction_is_audited_and_sanitises_actor_and_reason(tmp_path):
         "added_fragments": [],
         "removed_shingles": [],
         "added_shingles": [],
+        "removed_short": [],
+        "added_short": [],
+        "removed_identifiers": [],
+        "added_identifiers": [],
+        "removed_urls": [],
+        "added_urls": [],
     }
     assert gate.audit.taint_rows() == [] and shingles(gate) == []
     assert write(gate, CORRECTED).verdict == "allow"

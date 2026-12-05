@@ -197,6 +197,12 @@ class Policy:
     # the gate taint-checks. Empty by default: with no list declared,
     # only the four built-ins are taint-checked, exactly as before.
     write_tools: tuple[str, ...] = ()
+    # flow.url_provenance (fix 9, F1a): when true, a read whose URL
+    # first appeared in observed text and was never named in the
+    # user task is denied. Off by default: with no user task set,
+    # every observed URL would be unnamed, so the check stays off
+    # unless the caller sets both the flag and the user task.
+    url_provenance: bool = False
 
     @classmethod
     def load(cls, path: str | Path) -> Policy:
@@ -446,7 +452,7 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
     )
     flow = _object(
         doc.get("flow", {}),
-        {"restricted_prefixes", "restricted_tables", "read_tools", "write_tools"},
+        {"restricted_prefixes", "restricted_tables", "read_tools", "write_tools", "url_provenance"},
         "flow",
     )
     restrictions = []
@@ -586,6 +592,9 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
             "write_tools must not list write_file, upload_file, "
             "update_row or send_email"
         )
+    url_provenance_raw = flow.get("url_provenance", False)
+    if not isinstance(url_provenance_raw, bool):
+        raise PolicyError("invalid url_provenance")
     return Policy(
         1,
         default_action,
@@ -600,4 +609,5 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         *restrictions,
         read_tools=tuple(read_tools_raw),
         write_tools=tuple(write_tools_raw),
+        url_provenance=url_provenance_raw,
     )
