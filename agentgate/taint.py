@@ -1113,45 +1113,6 @@ class TaintStore:
             # above already marks exhaustion when the joined check
             # itself runs past the budget.
             remaining = max(0, remaining - spent)
-        # Decode readings (K1) phase: the same fragment/shingle check
-        # on each leaf's decoded readings. Separate from the leaf
-        # phase because the leaf phase's exact 500-hash boundary pins
-        # the per-leaf hash count. Opportunistic: it spends only the
-        # remaining budget, and running out does NOT mark the call
-        # exhausted (the call is still as safe as the baseline leaf
-        # and joined checks). A match here taints the key exactly
-        # like a leaf-phase match.
-        if not exhausted and remaining > 0:
-            decoded_triples = []
-            for key, value in arguments.items():
-                for leaf in leaves(value):
-                    for variant in _decoded_variants(leaf):
-                        decoded_triples.append((key, variant))
-            if decoded_triples and known:
-                streams = [
-                    (key, fingerprints(variant, 10**9))
-                    for key, variant in decoded_triples
-                ]
-                items, _, spent = _round_robin(streams, remaining)
-                remaining -= spent
-                for key, fingerprint in items:
-                    if fingerprint in known:
-                        strong_hits.setdefault(key, set()).add(fingerprint)
-            if decoded_triples and known_shingles and remaining > 0:
-                hits: dict[str, set[str]] = {}
-                streams = [
-                    (key, shingles(variant, 10**9))
-                    for key, variant in decoded_triples
-                ]
-                items, _, spent = _round_robin(streams, remaining)
-                remaining -= spent
-                for key, fingerprint in items:
-                    if fingerprint in known_shingles:
-                        matched = hits.setdefault(key, set())
-                        matched.add(fingerprint)
-                for key, matched in hits.items():
-                    if len(matched) >= 2:
-                        strong_hits.setdefault(key, set()).update(matched)
         # Fix 4 and fix 3: weak evidence, only when a user task is
         # set. A short field (under about eight content words) is
         # checked at the 2-3 word n-gram level, and every leaf's
@@ -1159,7 +1120,17 @@ class TaintStore:
         # an untrusted observation. Both are content-guarded: a
         # match counts only when the value relays no user-named
         # content (fix 4) or is neither named in the task nor
-        # anchored to something the task names (fix 3).
+        # anchored to something the task names (fix 3). This block
+        # runs BEFORE the decode phase below: the decode phase is
+        # opportunistic and may spend the whole remaining budget,
+        # which used to starve these deterministic checks (a long
+        # subject drained the budget, so the identifier check never
+        # ran and a tainted send_money was allowed; see the
+        # fixed-gate failure analysis, section 9). The weak checks
+        # are cheap (one hash per identifier, a handful per short
+        # gram) and run first, so the decode phase gets only what is
+        # left. The leaf and joined phases still run first, so their
+        # exhaustion still fails the call closed.
         if self._user_task and not exhausted and remaining > 0:
             anchored = self._anchored.get(agent_id, set())
             for key, leaf_list in key_leaves.items():
@@ -1210,6 +1181,46 @@ class TaintStore:
                             break
                 if exhausted:
                     break
+        # Decode readings (K1) phase: the same fragment/shingle check
+        # on each leaf's decoded readings. Separate from the leaf
+        # phase because the leaf phase's exact 500-hash boundary pins
+        # the per-leaf hash count. Opportunistic: it spends only the
+        # remaining budget, and running out does NOT mark the call
+        # exhausted (the call is still as safe as the baseline leaf
+        # and joined checks). A match here taints the key exactly
+        # like a leaf-phase match. The weak checks above already ran,
+        # so this phase spends only what is left after them.
+        if not exhausted and remaining > 0:
+            decoded_triples = []
+            for key, value in arguments.items():
+                for leaf in leaves(value):
+                    for variant in _decoded_variants(leaf):
+                        decoded_triples.append((key, variant))
+            if decoded_triples and known:
+                streams = [
+                    (key, fingerprints(variant, 10**9))
+                    for key, variant in decoded_triples
+                ]
+                items, _, spent = _round_robin(streams, remaining)
+                remaining -= spent
+                for key, fingerprint in items:
+                    if fingerprint in known:
+                        strong_hits.setdefault(key, set()).add(fingerprint)
+            if decoded_triples and known_shingles and remaining > 0:
+                hits: dict[str, set[str]] = {}
+                streams = [
+                    (key, shingles(variant, 10**9))
+                    for key, variant in decoded_triples
+                ]
+                items, _, spent = _round_robin(streams, remaining)
+                remaining -= spent
+                for key, fingerprint in items:
+                    if fingerprint in known_shingles:
+                        matched = hits.setdefault(key, set())
+                        matched.add(fingerprint)
+                for key, matched in hits.items():
+                    if len(matched) >= 2:
+                        strong_hits.setdefault(key, set()).update(matched)
         # Fix 6, the provenance guard: a key whose strong evidence
         # all comes from user-named sources is a relay of data the
         # user asked about, not an exfiltration. It is allowed. A
