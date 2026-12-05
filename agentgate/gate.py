@@ -498,6 +498,24 @@ class Gate:
             else _safe_name(name, self.policy)
             for name in self._read_tools
         )
+        # Tools whose calls the gate taint-checks: the four built-ins
+        # plus any tool the policy declares in flow.write_tools. Raw
+        # names: _evaluate compares the call's own tool name against
+        # this set.
+        self._write_tools = frozenset(
+            {"write_file", "upload_file", "update_row", "send_email"}
+        ) | frozenset(self.policy.write_tools)
+        # The same set with sanitised names, for display only. Never
+        # use it to classify a call: sanitising is many-to-one, so two
+        # distinct raw names can share one sanitised form, and a
+        # non-write would then be mistaken for a write. Classification
+        # always goes through is_write_tool with the raw name.
+        self._safe_write_tools = frozenset(
+            self._safe_tools[name]
+            if name in self._safe_tools
+            else _safe_name(name, self.policy)
+            for name in self._write_tools
+        )
         # The most recent agent id and its sanitised form. The common
         # case is one agent proposing call after call, so remembering
         # one id saves a redaction pass per evaluate. Only one raw id
@@ -531,6 +549,28 @@ class Gate:
         for a read.
         """
         return tool in self._read_tools
+
+    @property
+    def write_tools(self) -> frozenset[str]:
+        """Sanitised names of the tools whose calls the gate taint-checks.
+
+        The built-in write_file, upload_file, update_row and send_email
+        plus every tool declared in the policy's flow.write_tools list.
+        Introspection only: two distinct raw names can sanitise to one
+        form, so never classify a call with this set. Use is_write_tool
+        with the raw tool name.
+        """
+        return self._safe_write_tools
+
+    def is_write_tool(self, tool: str) -> bool:
+        """Whether the raw tool name is a taint-checked write tool.
+
+        Compares the raw, policy-matched name, never a sanitised one:
+        sanitising is many-to-one, so a non-write tool whose name
+        redacts to the same token as a write tool must not be mistaken
+        for a write.
+        """
+        return tool in self._write_tools
 
     def _read_source(self, tool: str, arguments: dict) -> str:
         if tool == "read_file":
@@ -918,12 +958,7 @@ class Gate:
                 elif budget_reason:
                     verdict, reason = "deny", budget_reason
                 else:
-                    if call.tool in {
-                        "write_file",
-                        "upload_file",
-                        "update_row",
-                        "send_email",
-                    }:
+                    if call.tool in self._write_tools:
                         tainted_keys, taint_exhausted = self._taint.matches(
                             flow_agent, checked
                         )
@@ -941,6 +976,10 @@ class Gate:
                             and str(checked.get("table", "")).casefold()
                             not in {t.casefold() for t in self.policy.restricted_tables}
                         )
+                        # A declared write tool has no path or table to
+                        # scope the taint to, so any tainted content in
+                        # its arguments is broad: deny, like upload_file.
+                        or call.tool in self.policy.write_tools
                     )
                     # Reason field names come from the schema only, like
                     # the credential check: an undeclared (caller-chosen)
@@ -1001,11 +1040,7 @@ class Gate:
                         verdict, reason = "allow", None
         # Earlier denials retain their original reason, but must not copy a
         # known observation into the audit log via an argument value.
-        if (
-            valid
-            and not taint_checked
-            and call.tool in {"write_file", "upload_file", "update_row", "send_email"}
-        ):
+        if valid and not taint_checked and call.tool in self._write_tools:
             tainted_keys, taint_exhausted = self._taint.matches(flow_agent, checked)
         if taint_exhausted:
             # The check is incomplete: unchecked leaves could hold taint,
@@ -1060,10 +1095,13 @@ class Gate:
         if verdict == "allow":
             self._calls_used += 1
             self._cost_used += cost
-            if call.tool in {"write_file", "upload_file", "update_row", "send_email"}:
+            if call.tool in self._write_tools:
                 # Only an allowed call's payload ever leaves: feed the
                 # cross-chunk stream buffer (K7). Denied and asked
-                # calls never reach this branch.
+                # calls never reach this branch. note_outbound only
+                # extracts a payload for the four built-ins; a declared
+                # write tool has no known payload field, so it feeds
+                # nothing and the call is a no-op there.
                 self._taint.note_outbound(flow_agent, call.tool, checked)
             if call.tool in self._read_tools:
                 self._remember_read(

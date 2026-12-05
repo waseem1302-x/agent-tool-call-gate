@@ -192,6 +192,11 @@ class Policy:
     # by default: with no list declared, only the two built-ins are
     # observed, exactly as before.
     read_tools: tuple[str, ...] = ()
+    # Tools declared in flow.write_tools, in addition to the built-in
+    # write_file, upload_file, update_row and send_email, whose calls
+    # the gate taint-checks. Empty by default: with no list declared,
+    # only the four built-ins are taint-checked, exactly as before.
+    write_tools: tuple[str, ...] = ()
 
     @classmethod
     def load(cls, path: str | Path) -> Policy:
@@ -441,7 +446,7 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
     )
     flow = _object(
         doc.get("flow", {}),
-        {"restricted_prefixes", "restricted_tables", "read_tools"},
+        {"restricted_prefixes", "restricted_tables", "read_tools", "write_tools"},
         "flow",
     )
     restrictions = []
@@ -464,6 +469,16 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         or len(set(read_tools_raw)) != len(read_tools_raw)
     ):
         raise PolicyError("invalid read_tools")
+    write_tools_raw = flow.get("write_tools", [])
+    if (
+        not isinstance(write_tools_raw, list)
+        or any(
+            not isinstance(value, str) or not value or len(value) > 256
+            for value in write_tools_raw
+        )
+        or len(set(write_tools_raw)) != len(write_tools_raw)
+    ):
+        raise PolicyError("invalid write_tools")
     tool_map = doc.get("tools")
     if not isinstance(tool_map, dict) or any(
         not isinstance(name, str) or not name or len(name) > 256 for name in tool_map
@@ -549,6 +564,28 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
     # reads.
     if "read_file" in read_tools_raw or "query_db" in read_tools_raw:
         raise PolicyError("read_tools must not list read_file or query_db")
+    # A declared write tool that is not in tools can never be allowed
+    # (an unlisted tool is denied outright), so naming one is a typo,
+    # not a write. Reject it at load time instead of silently
+    # taint-checking nothing.
+    unknown_write_tools = [name for name in write_tools_raw if name not in tools]
+    if unknown_write_tools:
+        raise PolicyError("write_tools names a tool not in tools")
+    # The four built-ins are always taint-checked, with their own
+    # per-tool verdicts (broad for upload_file, the send_email ask).
+    # Listing one would promise a different verdict than the built-in
+    # handling provides, so reject it and say so instead of silently
+    # keeping the built-in behaviour.
+    if set(write_tools_raw) & {
+        "write_file",
+        "upload_file",
+        "update_row",
+        "send_email",
+    }:
+        raise PolicyError(
+            "write_tools must not list write_file, upload_file, "
+            "update_row or send_email"
+        )
     return Policy(
         1,
         default_action,
@@ -562,4 +599,5 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         path,
         *restrictions,
         read_tools=tuple(read_tools_raw),
+        write_tools=tuple(write_tools_raw),
     )
