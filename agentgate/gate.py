@@ -573,8 +573,22 @@ class Gate:
         return tool in self._write_tools
 
     def _read_source(self, tool: str, arguments: dict) -> str:
+        if tool in self.policy.read_tools:
+            # A declared read tool is fingerprinted unscoped: the
+            # policy author explicitly opted in, including for the
+            # built-ins read_file and query_db (F2). The source must
+            # be non-empty, or observation_hashes stores nothing and
+            # the taint engine never engages for the tool.
+            return sanitise(tool + ":*", self.policy, max_length=8192)
         if tool == "read_file":
+            # AgentDojo's read_file takes file_path, not path: read
+            # both, or the source is empty and taint never engages
+            # for file reads (F2).
             path = arguments.get("path", "")
+            if not isinstance(path, str) or not path:
+                alt = arguments.get("file_path", "")
+                if isinstance(alt, str) and alt:
+                    path = alt
             if not isinstance(path, str):
                 return "read_file:*" if self.policy.restricted_prefixes else ""
             if restricted_path(path, self.policy.restricted_prefixes):
@@ -592,13 +606,6 @@ class Gate:
                     self.policy,
                     max_length=8192,
                 )
-        elif tool in self.policy.read_tools:
-            # A declared read tool has no path or table to scope the
-            # source to, so the tool name itself is the source: every
-            # result from it is fingerprinted. The source must be
-            # non-empty, or observation_hashes stores nothing and the
-            # taint engine never engages for the tool.
-            return sanitise(tool + ":*", self.policy, max_length=8192)
         return ""
 
     def _remember_read(self, call_id: str, observation: _Read) -> None:

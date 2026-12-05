@@ -556,14 +556,14 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
     unknown_read_tools = [name for name in read_tools_raw if name not in tools]
     if unknown_read_tools:
         raise PolicyError("read_tools names a tool not in tools")
-    # The built-ins keep their own scoped sources (a read_file result
-    # is fingerprinted only under a restricted prefix, a query_db
-    # result only for a restricted table). Listing one would promise
-    # fingerprinting the scoping does not provide, so reject it and
-    # say so instead of silently observing nothing for the unscoped
-    # reads.
-    if "read_file" in read_tools_raw or "query_db" in read_tools_raw:
-        raise PolicyError("read_tools must not list read_file or query_db")
+    # The built-ins keep their own scoped sources by default (a
+    # read_file result is fingerprinted only under a restricted
+    # prefix, a query_db result only for a restricted table). Listing
+    # one in read_tools opts in to unscoped fingerprinting of its
+    # results ("read_file:*"), which is what an AgentDojo-style
+    # policy needs: AgentDojo's read_file takes file_path and reads
+    # files outside any restricted prefix, and without the listing
+    # its content is never fingerprinted (F2).
     # A declared write tool that is not in tools can never be allowed
     # (an unlisted tool is denied outright), so naming one is a typo,
     # not a write. Reject it at load time instead of silently

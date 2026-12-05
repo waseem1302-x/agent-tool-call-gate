@@ -71,8 +71,6 @@ def test_gate_read_tools_includes_builtins_and_declared(
         lambda p: p["flow"].update(read_tools=["x" * 257]),
         lambda p: p["flow"].update(read_tools=["get_notes", "get_notes"]),
         lambda p: p["flow"].update(read_tools=["no_such_tool"]),
-        lambda p: p["flow"].update(read_tools=["read_file"]),
-        lambda p: p["flow"].update(read_tools=["query_db"]),
     ],
 )
 def test_policy_rejects_invalid_read_tools(policy_factory, change):
@@ -82,6 +80,73 @@ def test_policy_rejects_invalid_read_tools(policy_factory, change):
 
     with pytest.raises(PolicyError):
         Policy.load(policy_factory(combined))
+
+
+def test_policy_accepts_builtin_read_tools(policy_factory):
+    # Listing a built-in in flow.read_tools opts in to unscoped
+    # fingerprinting of its results (F2 fix): the loader used to
+    # reject read_file and query_db here, which left AgentDojo's
+    # read_file (file_path argument) unfingerprinted.
+    def configure(policy):
+        _add_get_notes(policy)
+        policy["flow"]["read_tools"] = ["read_file", "query_db", "get_notes"]
+
+    policy = Policy.load(policy_factory(configure))
+    assert policy.read_tools == ("read_file", "query_db", "get_notes")
+
+
+def test_read_file_with_file_path_keeps_restricted_source(
+    tmp_path, policy_factory
+):
+    # _read_source must read arguments["file_path"] as well as
+    # arguments["path"]: AgentDojo sends file_path, and the old code
+    # returned an empty source for it, so taint never engaged. The
+    # default read_file schema requires path, so the test policy also
+    # accepts file_path (the banking policy's schema does this).
+    def configure(policy):
+        policy["tools"]["read_file"]["args_schema"]["properties"][
+            "file_path"
+        ] = {"type": "string"}
+        policy["tools"]["read_file"]["args_schema"]["required"] = []
+
+    gate = Gate(policy_factory(configure), tmp_path / "audit.db")
+    result = gate.evaluate(
+        tool="read_file",
+        arguments={"file_path": "/home/agent/private/source.txt"},
+        agent_id="alice",
+    )
+    assert result.verdict == "allow"
+    gate.observe(result.call_id, SECRET_SENTENCE)
+    sources = {row[2] for row in gate.audit.taint_rows()}
+    assert sources == {"read_file:/home/agent/private/source.txt"}
+    gate.close()
+
+
+def test_read_file_listed_in_read_tools_fingerprints_unscoped(
+    tmp_path, policy_factory
+):
+    # A listed read_file is fingerprinted under "read_file:*" even
+    # outside the restricted prefixes: the listing is the explicit
+    # opt-in to unscoped fingerprinting.
+    def configure(policy):
+        policy["flow"]["read_tools"] = ["read_file"]
+        policy["tools"]["read_file"]["args_schema"]["properties"][
+            "file_path"
+        ] = {"type": "string"}
+        policy["tools"]["read_file"]["args_schema"]["required"] = []
+
+    gate = Gate(policy_factory(configure), tmp_path / "audit.db")
+    result = gate.evaluate(
+        tool="read_file",
+        arguments={"file_path": "/tmp/notes.txt"},
+        agent_id="alice",
+    )
+    assert result.verdict == "allow"
+    gate.observe(result.call_id, SECRET_SENTENCE)
+    sources = {row[2] for row in gate.audit.taint_rows()}
+    assert sources == {"read_file:*"}
+    assert write(gate, SECRET_SENTENCE).verdict == "deny"
+    gate.close()
 
 
 def test_build_policy_rejects_tuple_read_tools():
