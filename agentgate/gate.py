@@ -443,6 +443,7 @@ class Gate:
         *,
         metrics: bool = True,
         log_decisions: bool = True,
+        episode_id: str | None = None,
     ):
         self.policy = Policy.load(policy_path)
         self._validators = {}
@@ -464,7 +465,12 @@ class Gate:
         self._seen_has_legacy = any(
             "[REDACTED:" in seen for seen in self._seen_at_start
         )
-        self._taint = TaintStore(self.audit)
+        self._taint = TaintStore(self.audit, episode=episode_id or "")
+        # Episode scope for the taint store (Section 7): a gate with
+        # an episode_id only sees that episode's fingerprints. The
+        # AgentDojo adapter passes one per episode; without one the
+        # store is the legacy shared one.
+        self._episode_id = episode_id or ""
         self._allowed_reads: dict[str, _Read | None] = {}
         self._observed_reads: set[str] = set()
         # Observability labels are policy-defined tool names only. A
@@ -661,6 +667,7 @@ class Gate:
             reason=sanitise(reason, self.policy, max_length=512),
             policy_hash=self.policy.policy_hash,
             ts=time.time(),
+            episode=self._episode_id,
         )
         self._taint._reload()
 

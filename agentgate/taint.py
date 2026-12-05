@@ -440,8 +440,14 @@ def _round_robin(streams, budget: int):
 
 
 class TaintStore:
-    def __init__(self, audit: AuditLog):
+    def __init__(self, audit: AuditLog, episode: str = ""):
         self.audit = audit
+        # Episode scope (Section 7): a store loads and stores rows for
+        # its episode only, so one episode's fingerprints can never
+        # deny another's calls. "" is the legacy unscoped store: a
+        # gate without an episode_id shares one store per database,
+        # exactly as before.
+        self._episode = episode
         # Recent outbound payload per agent (K7 cross-chunk buffer).
         # In-memory only: it does not persist across reopening, by
         # design. Only allowed outbound calls feed it; denied and
@@ -474,16 +480,17 @@ class TaintStore:
 
     def _reload(self) -> None:
         self._hashes: dict[str, set[str]] = {}
-        for agent_id, _, _, fragment, _ in self.audit.taint_rows():
+        for agent_id, _, _, fragment, _ in self.audit.taint_rows(self._episode):
             self._hashes.setdefault(agent_id, set()).add(fragment)
         self._shingles: dict[str, set[str]] = {}
-        for agent_id, _, _, shingle, _ in self.audit.shingle_rows():
+        for agent_id, _, _, shingle, _ in self.audit.shingle_rows(self._episode):
             self._shingles.setdefault(agent_id, set()).add(shingle)
 
     def observe(self, agent_id: str, call_id: str, source: str, text: str) -> None:
         hashes, shingle_hashes = observation_hashes(source, text)
         self.audit.replace_taint(
-            agent_id, call_id, source, hashes, time.time(), shingle_hashes
+            agent_id, call_id, source, hashes, time.time(), shingle_hashes,
+            episode=self._episode,
         )
         self._reload()
 

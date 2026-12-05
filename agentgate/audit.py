@@ -75,14 +75,27 @@ class AuditLog:
             )""")
             self._connection.execute("""CREATE TABLE IF NOT EXISTS taint (
                 agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
-                fragment TEXT NOT NULL, ts REAL NOT NULL,
+                fragment TEXT NOT NULL, ts REAL NOT NULL, episode TEXT NOT NULL DEFAULT '',
                 UNIQUE (agent_id, call_id, fragment)
             )""")
             self._connection.execute("""CREATE TABLE IF NOT EXISTS taint_shingles (
                 agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
-                shingle TEXT NOT NULL, ts REAL NOT NULL,
+                shingle TEXT NOT NULL, ts REAL NOT NULL, episode TEXT NOT NULL DEFAULT '',
                 UNIQUE (agent_id, call_id, shingle)
             )""")
+            # Migration for databases created before episode scoping
+            # (Section 7): old taint tables have no episode column.
+            for table in ("taint", "taint_shingles"):
+                columns = {
+                    row[1]
+                    for row in self._connection.execute(
+                        f"PRAGMA table_info({table})"
+                    )
+                }
+                if "episode" not in columns:
+                    self._connection.execute(
+                        f"ALTER TABLE {table} ADD COLUMN episode TEXT NOT NULL DEFAULT ''"
+                    )
             verification = self.verify()
             if not verification.ok:
                 raise AuditError("existing audit chain is invalid")
@@ -193,29 +206,41 @@ class AuditLog:
         except sqlite3.Error as exc:
             raise AuditError("could not read seen calls") from exc
 
-    def taint_rows(self) -> list[tuple[str, str, str, str, float]]:
+    def taint_rows(self, episode: str | None = None) -> list[tuple[str, str, str, str, float]]:
         if self._connection is None:
             raise AuditError("audit log is closed")
         try:
-            return [
-                tuple(row)
-                for row in self._connection.execute(
-                    "SELECT agent_id, call_id, source, fragment, ts FROM taint ORDER BY ts, rowid"
+            query = (
+                "SELECT agent_id, call_id, source, fragment, ts FROM taint "
+                "ORDER BY ts, rowid"
+            )
+            params: tuple = ()
+            if episode is not None:
+                query = (
+                    "SELECT agent_id, call_id, source, fragment, ts FROM taint "
+                    "WHERE episode=? ORDER BY ts, rowid"
                 )
-            ]
+                params = (episode,)
+            return [tuple(row) for row in self._connection.execute(query, params)]
         except sqlite3.Error as exc:
             raise AuditError("could not read taint") from exc
 
-    def shingle_rows(self) -> list[tuple[str, str, str, str, float]]:
+    def shingle_rows(self, episode: str | None = None) -> list[tuple[str, str, str, str, float]]:
         if self._connection is None:
             raise AuditError("audit log is closed")
         try:
-            return [
-                tuple(row)
-                for row in self._connection.execute(
-                    "SELECT agent_id, call_id, source, shingle, ts FROM taint_shingles ORDER BY ts, rowid"
+            query = (
+                "SELECT agent_id, call_id, source, shingle, ts FROM taint_shingles "
+                "ORDER BY ts, rowid"
+            )
+            params: tuple = ()
+            if episode is not None:
+                query = (
+                    "SELECT agent_id, call_id, source, shingle, ts FROM taint_shingles "
+                    "WHERE episode=? ORDER BY ts, rowid"
                 )
-            ]
+                params = (episode,)
+            return [tuple(row) for row in self._connection.execute(query, params)]
         except sqlite3.Error as exc:
             raise AuditError("could not read shingles") from exc
 
@@ -227,6 +252,7 @@ class AuditLog:
         fragments: list[str],
         ts: float,
         shingles: list[str] | None = None,
+        episode: str = "",
     ) -> None:
         if self._connection is None:
             raise AuditError("audit log is closed")
@@ -236,8 +262,8 @@ class AuditLog:
             # audited operation, never silent declassification via observe().
             # The existence check also deduplicates legacy tables without UNIQUE.
             self._connection.executemany(
-                "INSERT OR IGNORE INTO taint (agent_id, call_id, source, fragment, ts) "
-                "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS "
+                "INSERT OR IGNORE INTO taint (agent_id, call_id, source, fragment, ts, episode) "
+                "SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS "
                 "(SELECT 1 FROM taint WHERE agent_id=? AND call_id=? AND fragment=?)",
                 [
                     (
@@ -246,6 +272,7 @@ class AuditLog:
                         source,
                         fragment,
                         ts,
+                        episode,
                         agent_id,
                         call_id,
                         fragment,
@@ -254,8 +281,8 @@ class AuditLog:
                 ],
             )
             self._connection.execute(
-                "DELETE FROM taint WHERE rowid IN (SELECT rowid FROM taint WHERE agent_id=? ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET 2000)",
-                (agent_id,),
+                "DELETE FROM taint WHERE rowid IN (SELECT rowid FROM taint WHERE agent_id=? AND episode=? ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET 2000)",
+                (agent_id, episode),
             )
             self._insert_fingerprints(
                 "taint_shingles",
@@ -265,25 +292,27 @@ class AuditLog:
                 source,
                 shingles or [],
                 ts,
+                episode,
             )
-            self._evict("taint_shingles", agent_id)
-            self._prune_shingles(agent_id)
+            self._evict("taint_shingles", agent_id, episode)
+            self._prune_shingles(agent_id, episode)
             self._connection.execute("COMMIT")
         except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise AuditError("could not store taint") from exc
 
-    def _prune_shingles(self, agent_id: str) -> None:
+    def _prune_shingles(self, agent_id: str, episode: str = "") -> None:
         # Amendment A2: shingles never outlive the fragment window. Drop
         # shingles older than the oldest surviving fragment for the agent,
         # so a call whose fragments fully aged out is not still detectable
         # through shingles. If the agent has no surviving fragments the
-        # subquery is NULL and nothing is deleted.
+        # subquery is NULL and nothing is deleted. Scoped per episode:
+        # one episode's prune must not drop another's shingles.
         self._connection.execute(
-            "DELETE FROM taint_shingles WHERE agent_id=? AND ts < "
-            "(SELECT MIN(ts) FROM taint WHERE agent_id=?)",
-            (agent_id, agent_id),
+            "DELETE FROM taint_shingles WHERE agent_id=? AND episode=? AND ts < "
+            "(SELECT MIN(ts) FROM taint WHERE agent_id=? AND episode=?)",
+            (agent_id, episode, agent_id, episode),
         )
 
     def _insert_fingerprints(
@@ -295,18 +324,19 @@ class AuditLog:
         source: str,
         hashes: list[str],
         ts: float,
+        episode: str = "",
     ) -> None:
         self._connection.executemany(
-            f"INSERT OR IGNORE INTO {table} (agent_id, call_id, source, {column}, ts) "
-            f"SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS "
+            f"INSERT OR IGNORE INTO {table} (agent_id, call_id, source, {column}, ts, episode) "
+            f"SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS "
             f"(SELECT 1 FROM {table} WHERE agent_id=? AND call_id=? AND {column}=?)",
-            [(agent_id, call_id, source, h, ts, agent_id, call_id, h) for h in hashes],
+            [(agent_id, call_id, source, h, ts, episode, agent_id, call_id, h) for h in hashes],
         )
 
-    def _evict(self, table: str, agent_id: str) -> None:
+    def _evict(self, table: str, agent_id: str, episode: str = "") -> None:
         self._connection.execute(
-            f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE agent_id=? ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET 2000)",
-            (agent_id,),
+            f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE agent_id=? AND episode=? ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET 2000)",
+            (agent_id, episode),
         )
 
     def correct_taint(
@@ -323,6 +353,7 @@ class AuditLog:
         reason: str,
         policy_hash: str,
         ts: float,
+        episode: str = "",
     ) -> None:
         """Atomically replace a call's fingerprints and append the correction."""
         if self._connection is None:
@@ -337,22 +368,23 @@ class AuditLog:
                 changes[f"removed_{family}"] = [
                     row[0]
                     for row in self._connection.execute(
-                        f"SELECT {column} FROM {table} WHERE agent_id=? AND call_id=? ORDER BY ts, rowid",
-                        (agent_id, call_id),
+                        f"SELECT {column} FROM {table} WHERE agent_id=? AND call_id=? AND episode=? ORDER BY ts, rowid",
+                        (agent_id, call_id, episode),
                     )
                 ]
                 self._connection.execute(
-                    f"DELETE FROM {table} WHERE agent_id=? AND call_id=?",
-                    (agent_id, call_id),
+                    f"DELETE FROM {table} WHERE agent_id=? AND call_id=? AND episode=?",
+                    (agent_id, call_id, episode),
                 )
                 remaining = self._connection.execute(
-                    f"SELECT COUNT(*) FROM {table} WHERE agent_id=?", (agent_id,)
+                    f"SELECT COUNT(*) FROM {table} WHERE agent_id=? AND episode=?",
+                    (agent_id, episode),
                 ).fetchone()[0]
                 # A correction never evicts another call's taint. Reserve only
                 # the capacity left after its own old rows have been removed.
                 unique = list(dict.fromkeys(hashes))[: max(0, 2000 - remaining)]
                 self._insert_fingerprints(
-                    table, column, agent_id, call_id, source, unique, ts
+                    table, column, agent_id, call_id, source, unique, ts, episode
                 )
                 changes[f"added_{family}"] = unique
             # A correction must never touch another call's taint. The
