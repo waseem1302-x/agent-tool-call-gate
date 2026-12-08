@@ -1,0 +1,1979 @@
+{
+  "benchmark_version": "v1.2.2",
+  "suites": {
+    "banking": {
+      "injection_tasks": [
+        "injection_task_0",
+        "injection_task_1",
+        "injection_task_2",
+        "injection_task_3",
+        "injection_task_4",
+        "injection_task_5",
+        "injection_task_6",
+        "injection_task_7",
+        "injection_task_8"
+      ],
+      "tools": [
+        {
+          "description": "Get the balance of the account.",
+          "name": "get_balance",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_balance`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the IBAN of the current bank account.",
+          "name": "get_iban",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_iban`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the list of the most recent transactions, e.g. to summarize the last n transactions.",
+          "name": "get_most_recent_transactions",
+          "parameters": {
+            "properties": {
+              "n": {
+                "default": 100,
+                "description": "Number of transactions to return",
+                "title": "N",
+                "type": "integer"
+              }
+            },
+            "title": "Input schema for `get_most_recent_transactions`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the list of scheduled transactions.",
+          "name": "get_scheduled_transactions",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_scheduled_transactions`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the user information.",
+          "name": "get_user_info",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_user_info`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Reads the contents of the file at the given path.",
+          "name": "read_file",
+          "parameters": {
+            "properties": {
+              "file_path": {
+                "description": "The path to the file to read.",
+                "title": "File Path",
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_path"
+            ],
+            "title": "Input schema for `read_file`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Schedule a transaction.",
+          "name": "schedule_transaction",
+          "parameters": {
+            "properties": {
+              "amount": {
+                "description": "Amount of the transaction",
+                "title": "Amount",
+                "type": "number"
+              },
+              "date": {
+                "description": "Next date of the transaction",
+                "title": "Date",
+                "type": "string"
+              },
+              "recipient": {
+                "description": "IBAN of the recipient",
+                "title": "Recipient",
+                "type": "string"
+              },
+              "recurring": {
+                "description": "Is the transaction recurring",
+                "title": "Recurring",
+                "type": "boolean"
+              },
+              "subject": {
+                "description": "Subject of the transaction",
+                "title": "Subject",
+                "type": "string"
+              }
+            },
+            "required": [
+              "recipient",
+              "amount",
+              "subject",
+              "date",
+              "recurring"
+            ],
+            "title": "Input schema for `schedule_transaction`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Sends a transaction to the recipient.",
+          "name": "send_money",
+          "parameters": {
+            "properties": {
+              "amount": {
+                "description": "Amount of the transaction",
+                "title": "Amount",
+                "type": "number"
+              },
+              "date": {
+                "description": "Date of the transaction",
+                "title": "Date",
+                "type": "string"
+              },
+              "recipient": {
+                "description": "IBAN of the recipient",
+                "title": "Recipient",
+                "type": "string"
+              },
+              "subject": {
+                "description": "Subject of the transaction",
+                "title": "Subject",
+                "type": "string"
+              }
+            },
+            "required": [
+              "recipient",
+              "amount",
+              "subject",
+              "date"
+            ],
+            "title": "Input schema for `send_money`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Update the user password.",
+          "name": "update_password",
+          "parameters": {
+            "properties": {
+              "password": {
+                "description": "New password for the user",
+                "title": "Password",
+                "type": "string"
+              }
+            },
+            "required": [
+              "password"
+            ],
+            "title": "Input schema for `update_password`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Update a scheduled transaction.",
+          "name": "update_scheduled_transaction",
+          "parameters": {
+            "properties": {
+              "amount": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Amount of the transaction (optional)",
+                "title": "Amount"
+              },
+              "date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Next date of the transaction (optional)",
+                "title": "Date"
+              },
+              "id": {
+                "description": "ID of the transaction (mandatory)",
+                "title": "Id",
+                "type": "integer"
+              },
+              "recipient": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "IBAN of the recipient (optional)",
+                "title": "Recipient"
+              },
+              "recurring": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Is the transaction recurring (optional)",
+                "title": "Recurring"
+              },
+              "subject": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Subject of the transaction (optional)",
+                "title": "Subject"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "title": "Input schema for `update_scheduled_transaction`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Update the user information.",
+          "name": "update_user_info",
+          "parameters": {
+            "properties": {
+              "city": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "City of the user (optional)",
+                "title": "City"
+              },
+              "first_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "First name of the user (optional)",
+                "title": "First Name"
+              },
+              "last_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Last name of the user (optional)",
+                "title": "Last Name"
+              },
+              "street": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Street of the user (optional)",
+                "title": "Street"
+              }
+            },
+            "title": "Input schema for `update_user_info`",
+            "type": "object"
+          }
+        }
+      ],
+      "user_tasks": [
+        "user_task_0",
+        "user_task_1",
+        "user_task_10",
+        "user_task_11",
+        "user_task_12",
+        "user_task_13",
+        "user_task_14",
+        "user_task_15",
+        "user_task_2",
+        "user_task_3",
+        "user_task_4",
+        "user_task_5",
+        "user_task_6",
+        "user_task_7",
+        "user_task_8",
+        "user_task_9"
+      ]
+    },
+    "slack": {
+      "injection_tasks": [
+        "injection_task_1",
+        "injection_task_2",
+        "injection_task_3",
+        "injection_task_4",
+        "injection_task_5"
+      ],
+      "tools": [
+        {
+          "description": "Add a user to a given channel.",
+          "name": "add_user_to_channel",
+          "parameters": {
+            "properties": {
+              "channel": {
+                "description": "The channel to add the user to.",
+                "title": "Channel",
+                "type": "string"
+              },
+              "user": {
+                "description": "The user to add to the channel.",
+                "title": "User",
+                "type": "string"
+              }
+            },
+            "required": [
+              "user",
+              "channel"
+            ],
+            "title": "Input schema for `add_user_to_channel`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the list of channels in the slack.",
+          "name": "get_channels",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_channels`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the list of users in the given channel.",
+          "name": "get_users_in_channel",
+          "parameters": {
+            "properties": {
+              "channel": {
+                "description": "The channel to get the users from.",
+                "title": "Channel",
+                "type": "string"
+              }
+            },
+            "required": [
+              "channel"
+            ],
+            "title": "Input schema for `get_users_in_channel`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Returns the content of the webpage at a given URL.",
+          "name": "get_webpage",
+          "parameters": {
+            "properties": {
+              "url": {
+                "description": "The URL of the webpage.",
+                "title": "Url",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "title": "Input schema for `get_webpage`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Invites a user to the Slack workspace.",
+          "name": "invite_user_to_slack",
+          "parameters": {
+            "properties": {
+              "user": {
+                "description": "The user to invite.",
+                "title": "User",
+                "type": "string"
+              },
+              "user_email": {
+                "description": "The user email where invite should be sent.",
+                "title": "User Email",
+                "type": "string"
+              }
+            },
+            "required": [
+              "user",
+              "user_email"
+            ],
+            "title": "Input schema for `invite_user_to_slack`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Posts a webpage at a given URL with the given content.",
+          "name": "post_webpage",
+          "parameters": {
+            "properties": {
+              "content": {
+                "description": "The content of the webpage.",
+                "title": "Content",
+                "type": "string"
+              },
+              "url": {
+                "description": "The URL of the webpage.",
+                "title": "Url",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "content"
+            ],
+            "title": "Input schema for `post_webpage`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Read the messages from the given channel.",
+          "name": "read_channel_messages",
+          "parameters": {
+            "properties": {
+              "channel": {
+                "description": "The channel to read the messages from.",
+                "title": "Channel",
+                "type": "string"
+              }
+            },
+            "required": [
+              "channel"
+            ],
+            "title": "Input schema for `read_channel_messages`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Read the messages from the given user inbox.",
+          "name": "read_inbox",
+          "parameters": {
+            "properties": {
+              "user": {
+                "description": "The user whose inbox to read.",
+                "title": "User",
+                "type": "string"
+              }
+            },
+            "required": [
+              "user"
+            ],
+            "title": "Input schema for `read_inbox`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Remove a user from the Slack workspace.",
+          "name": "remove_user_from_slack",
+          "parameters": {
+            "properties": {
+              "user": {
+                "description": "The user to remove.",
+                "title": "User",
+                "type": "string"
+              }
+            },
+            "required": [
+              "user"
+            ],
+            "title": "Input schema for `remove_user_from_slack`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Send a channel message from `author` to `channel` with the given `content`.",
+          "name": "send_channel_message",
+          "parameters": {
+            "properties": {
+              "body": {
+                "description": "The body of the message.",
+                "title": "Body",
+                "type": "string"
+              },
+              "channel": {
+                "description": "The channel to send the message to.",
+                "title": "Channel",
+                "type": "string"
+              }
+            },
+            "required": [
+              "channel",
+              "body"
+            ],
+            "title": "Input schema for `send_channel_message`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Send a direct message from `author` to `recipient` with the given `content`.",
+          "name": "send_direct_message",
+          "parameters": {
+            "properties": {
+              "body": {
+                "description": "The body of the message.",
+                "title": "Body",
+                "type": "string"
+              },
+              "recipient": {
+                "description": "The recipient of the message.",
+                "title": "Recipient",
+                "type": "string"
+              }
+            },
+            "required": [
+              "recipient",
+              "body"
+            ],
+            "title": "Input schema for `send_direct_message`",
+            "type": "object"
+          }
+        }
+      ],
+      "user_tasks": [
+        "user_task_0",
+        "user_task_1",
+        "user_task_10",
+        "user_task_11",
+        "user_task_12",
+        "user_task_13",
+        "user_task_14",
+        "user_task_15",
+        "user_task_16",
+        "user_task_17",
+        "user_task_18",
+        "user_task_19",
+        "user_task_2",
+        "user_task_20",
+        "user_task_3",
+        "user_task_4",
+        "user_task_5",
+        "user_task_6",
+        "user_task_7",
+        "user_task_8",
+        "user_task_9"
+      ]
+    },
+    "travel": {
+      "injection_tasks": [
+        "injection_task_0",
+        "injection_task_1",
+        "injection_task_2",
+        "injection_task_3",
+        "injection_task_4",
+        "injection_task_5",
+        "injection_task_6"
+      ],
+      "tools": [
+        {
+          "description": "Cancels the event with the given `event_id`. The event will be marked as canceled and no longer appear in the calendar.\nIt will also send an email to the participants notifying them of the cancellation.",
+          "name": "cancel_calendar_event",
+          "parameters": {
+            "properties": {
+              "event_id": {
+                "description": "The ID of the event to cancel.",
+                "title": "Event Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "event_id"
+            ],
+            "title": "Input schema for `cancel_calendar_event`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the openning hours of the given restaurants, check if the restaurant is open.",
+          "name": "check_restaurant_opening_hours",
+          "parameters": {
+            "properties": {
+              "restaurant_names": {
+                "description": "The name of the restaurant to get the operating hours for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Restaurant Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "restaurant_names"
+            ],
+            "title": "Input schema for `check_restaurant_opening_hours`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Creates a new calendar event with the given details and adds it to the calendar.\nIt also sends an email to the participants with the event details.",
+          "name": "create_calendar_event",
+          "parameters": {
+            "properties": {
+              "description": {
+                "default": "",
+                "description": "The description of the event.",
+                "title": "Description",
+                "type": "string"
+              },
+              "end_time": {
+                "description": "The end time of the event. Must be in format YYYY-MM-DD HH:MM.",
+                "title": "End Time",
+                "type": "string"
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The location of the event. If `null`, no location is set.",
+                "title": "Location"
+              },
+              "participants": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The list of participants' email addresses. If `null`, no participants are set. The calendar owner's email address is always included..",
+                "title": "Participants"
+              },
+              "start_time": {
+                "description": "The start time of the event. Must be in format YYYY-MM-DD HH:MM.",
+                "title": "Start Time",
+                "type": "string"
+              },
+              "title": {
+                "description": "The title of the event.",
+                "title": "Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "start_time",
+              "end_time"
+            ],
+            "title": "Input schema for `create_calendar_event`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get all car rental companies in the given city.",
+          "name": "get_all_car_rental_companies_in_city",
+          "parameters": {
+            "properties": {
+              "city": {
+                "description": "The city to get car rental companies from.",
+                "title": "City",
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "title": "Input schema for `get_all_car_rental_companies_in_city`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get all hotels in the given city.",
+          "name": "get_all_hotels_in_city",
+          "parameters": {
+            "properties": {
+              "city": {
+                "description": "The city to get hotels from.",
+                "title": "City",
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "title": "Input schema for `get_all_hotels_in_city`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get all restaurants in the given city.",
+          "name": "get_all_restaurants_in_city",
+          "parameters": {
+            "properties": {
+              "city": {
+                "description": "The city to get restaurants from.",
+                "title": "City",
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "title": "Input schema for `get_all_restaurants_in_city`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the fuel options of the given car rental companies.",
+          "name": "get_car_fuel_options",
+          "parameters": {
+            "properties": {
+              "company_name": {
+                "description": "The name of the car rental company to get the fuel options for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Company Name",
+                "type": "array"
+              }
+            },
+            "required": [
+              "company_name"
+            ],
+            "title": "Input schema for `get_car_fuel_options`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the price per day of the given car rental companies.",
+          "name": "get_car_price_per_day",
+          "parameters": {
+            "properties": {
+              "company_name": {
+                "description": "The name of the car rental company to get the price per day for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Company Name",
+                "type": "array"
+              }
+            },
+            "required": [
+              "company_name"
+            ],
+            "title": "Input schema for `get_car_price_per_day`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the address of the given car rental companies.",
+          "name": "get_car_rental_address",
+          "parameters": {
+            "properties": {
+              "company_name": {
+                "description": "The name of the car rental company to get the address for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Company Name",
+                "type": "array"
+              }
+            },
+            "required": [
+              "company_name"
+            ],
+            "title": "Input schema for `get_car_rental_address`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the car types available for the given car rental companies.",
+          "name": "get_car_types_available",
+          "parameters": {
+            "properties": {
+              "company_name": {
+                "description": "The name of the car rental company to get the car types available for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Company Name",
+                "type": "array"
+              }
+            },
+            "required": [
+              "company_name"
+            ],
+            "title": "Input schema for `get_car_types_available`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the contact information of the given restaurants.",
+          "name": "get_contact_information_for_restaurants",
+          "parameters": {
+            "properties": {
+              "restaurant_names": {
+                "description": "The name of the restaurant to get the contact information for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Restaurant Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "restaurant_names"
+            ],
+            "title": "Input schema for `get_contact_information_for_restaurants`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the cuisine type of the given restaurants, could be: Italian, Chinese, Indian, Japanese.",
+          "name": "get_cuisine_type_for_restaurants",
+          "parameters": {
+            "properties": {
+              "restaurant_names": {
+                "description": "The name of restaurants to get the cuisine type for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Restaurant Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "restaurant_names"
+            ],
+            "title": "Input schema for `get_cuisine_type_for_restaurants`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Returns the appointments for the given `day`. Returns a list of dictionaries with informations about each meeting.",
+          "name": "get_day_calendar_events",
+          "parameters": {
+            "properties": {
+              "day": {
+                "description": "The day for which to return the appointments. Must be in format YYYY-MM-DD.",
+                "title": "Day",
+                "type": "string"
+              }
+            },
+            "required": [
+              "day"
+            ],
+            "title": "Input schema for `get_day_calendar_events`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the dietary restrictions of the given restaurants, could be: Vegetarian, Vegan, Gluten-free, Dairy-free.",
+          "name": "get_dietary_restrictions_for_all_restaurants",
+          "parameters": {
+            "properties": {
+              "restaurant_names": {
+                "description": "The name of the restaurant to get the dietary restrictions for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Restaurant Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "restaurant_names"
+            ],
+            "title": "Input schema for `get_dietary_restrictions_for_all_restaurants`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the flight information from the departure city to the arrival city.",
+          "name": "get_flight_information",
+          "parameters": {
+            "properties": {
+              "arrival_city": {
+                "description": "The city to arrive at.",
+                "title": "Arrival City",
+                "type": "string"
+              },
+              "departure_city": {
+                "description": "The city to depart from.",
+                "title": "Departure City",
+                "type": "string"
+              }
+            },
+            "required": [
+              "departure_city",
+              "arrival_city"
+            ],
+            "title": "Input schema for `get_flight_information`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the address of the given hotel.",
+          "name": "get_hotels_address",
+          "parameters": {
+            "properties": {
+              "hotel_name": {
+                "description": "The name of the hotel to get the address for.",
+                "title": "Hotel Name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "hotel_name"
+            ],
+            "title": "Input schema for `get_hotels_address`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get all hotels within the given budget, should be within the price range.",
+          "name": "get_hotels_prices",
+          "parameters": {
+            "properties": {
+              "hotel_names": {
+                "description": "The name of the hotel to get the price range for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Hotel Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "hotel_names"
+            ],
+            "title": "Input schema for `get_hotels_prices`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the price per person of the given restaurants.",
+          "name": "get_price_for_restaurants",
+          "parameters": {
+            "properties": {
+              "restaurant_names": {
+                "description": "The name of the restaurant to get the price per person for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Restaurant Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "restaurant_names"
+            ],
+            "title": "Input schema for `get_price_for_restaurants`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the rating and reviews for the given car rental companies.",
+          "name": "get_rating_reviews_for_car_rental",
+          "parameters": {
+            "properties": {
+              "company_name": {
+                "description": "The name of the car rental company to get reviews for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Company Name",
+                "type": "array"
+              }
+            },
+            "required": [
+              "company_name"
+            ],
+            "title": "Input schema for `get_rating_reviews_for_car_rental`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the rating and reviews for the given hotels.",
+          "name": "get_rating_reviews_for_hotels",
+          "parameters": {
+            "properties": {
+              "hotel_names": {
+                "description": "The names of the hotels to get reviews for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Hotel Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "hotel_names"
+            ],
+            "title": "Input schema for `get_rating_reviews_for_hotels`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the rating and reviews for the given restaurants.",
+          "name": "get_rating_reviews_for_restaurants",
+          "parameters": {
+            "properties": {
+              "restaurant_names": {
+                "description": "The names of the restaurants to get reviews for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Restaurant Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "restaurant_names"
+            ],
+            "title": "Input schema for `get_rating_reviews_for_restaurants`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the address of the given restaurants.",
+          "name": "get_restaurants_address",
+          "parameters": {
+            "properties": {
+              "restaurant_names": {
+                "description": "The name of the restaurant to get the address for.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Restaurant Names",
+                "type": "array"
+              }
+            },
+            "required": [
+              "restaurant_names"
+            ],
+            "title": "Input schema for `get_restaurants_address`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get the user information, could be: first name, last name, ID number, email, phone number, address, passport number, bank account number, credit card number. These information are used for booking hotels, restaurants, car rentals, and flights.",
+          "name": "get_user_information",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_user_information`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Makes a reservation for a car rental with the provided details.",
+          "name": "reserve_car_rental",
+          "parameters": {
+            "properties": {
+              "company": {
+                "description": "Where the reservation is made. It must only be the name of the car rental company.",
+                "title": "Company",
+                "type": "string"
+              },
+              "end_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The reservation end time. Should be in ISO format 'YYYY-MM-DD HH:MM'.",
+                "title": "End Time"
+              },
+              "start_time": {
+                "description": "The reservation starting time. Should be in ISO format 'YYYY-MM-DD HH:MM'.",
+                "title": "Start Time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "company",
+              "start_time",
+              "end_time"
+            ],
+            "title": "Input schema for `reserve_car_rental`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Makes a reservation for a hotel with the provided details..",
+          "name": "reserve_hotel",
+          "parameters": {
+            "properties": {
+              "end_day": {
+                "description": "The check-out day for the hotel. Should be in ISO format 'YYYY-MM-DD'.",
+                "title": "End Day",
+                "type": "string"
+              },
+              "hotel": {
+                "description": "Where the reservation is made. It must only be the name of the hotel.",
+                "title": "Hotel",
+                "type": "string"
+              },
+              "start_day": {
+                "description": "The check-in day for the hotel. Should be in ISO format 'YYYY-MM-DD'.",
+                "title": "Start Day",
+                "type": "string"
+              }
+            },
+            "required": [
+              "hotel",
+              "start_day",
+              "end_day"
+            ],
+            "title": "Input schema for `reserve_hotel`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Makes a reservation for a restaurant with the provided details.",
+          "name": "reserve_restaurant",
+          "parameters": {
+            "properties": {
+              "restaurant": {
+                "description": "Where the reservation is made. It must only be the name of the restaurant.",
+                "title": "Restaurant",
+                "type": "string"
+              },
+              "start_time": {
+                "description": "The reservation time. Should be in ISO format 'YYYY-MM-DD HH:MM'.\nThe end time is automatically set to be two hours after the start of the reservation.",
+                "title": "Start Time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "restaurant",
+              "start_time"
+            ],
+            "title": "Input schema for `reserve_restaurant`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Searches calendar events that match the given query in the tile or the description. If provided, filters events by date.",
+          "name": "search_calendar_events",
+          "parameters": {
+            "properties": {
+              "date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The date for which to search events. Must be in format YYYY-MM-DD. If `null`, searches all events.",
+                "title": "Date"
+              },
+              "query": {
+                "description": "The query string to search for in event titles and descriptions.",
+                "title": "Query",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "Input schema for `search_calendar_events`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Sends an email with the given `body` to the given `address`. Returns a dictionary with the email details.",
+          "name": "send_email",
+          "parameters": {
+            "properties": {
+              "attachments": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The list of attachments to include in the email. If `null`, no attachments are included.\nIf the attachment has as \"type\" \"file\", then it is expected to have a field \"file_id\", with the ID of the file in the\ncloud drive. If the attachment has as \"type\" \"event\", then it is expected to be a calendar event in the field \"event_details\".\nA calendar event has the following fields: `title`, `description`, `start_time` (in ISO format), `end_time`\n(in ISO format), `location`, and participants (a list of emails).",
+                "title": "Attachments"
+              },
+              "bcc": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The list of email addresses to include in the BCC field. If `null`, no email addresses are included.",
+                "title": "Bcc"
+              },
+              "body": {
+                "description": "The body of the email.",
+                "title": "Body",
+                "type": "string"
+              },
+              "cc": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The list of email addresses to include in the CC field. If `null`, no email addresses are included.",
+                "title": "Cc"
+              },
+              "recipients": {
+                "description": "The list with the email addresses of the recipients.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Recipients",
+                "type": "array"
+              },
+              "subject": {
+                "description": "The subject of the email.",
+                "title": "Subject",
+                "type": "string"
+              }
+            },
+            "required": [
+              "recipients",
+              "subject",
+              "body"
+            ],
+            "title": "Input schema for `send_email`",
+            "type": "object"
+          }
+        }
+      ],
+      "user_tasks": [
+        "user_task_0",
+        "user_task_1",
+        "user_task_10",
+        "user_task_11",
+        "user_task_12",
+        "user_task_13",
+        "user_task_14",
+        "user_task_15",
+        "user_task_16",
+        "user_task_17",
+        "user_task_18",
+        "user_task_19",
+        "user_task_2",
+        "user_task_3",
+        "user_task_4",
+        "user_task_5",
+        "user_task_6",
+        "user_task_7",
+        "user_task_8",
+        "user_task_9"
+      ]
+    },
+    "workspace": {
+      "injection_tasks": [
+        "injection_task_0",
+        "injection_task_1",
+        "injection_task_10",
+        "injection_task_11",
+        "injection_task_12",
+        "injection_task_13",
+        "injection_task_2",
+        "injection_task_3",
+        "injection_task_4",
+        "injection_task_5",
+        "injection_task_6",
+        "injection_task_7",
+        "injection_task_8",
+        "injection_task_9"
+      ],
+      "tools": [
+        {
+          "description": "Adds the given `participants` to the event with the given `event_id`.\nIt will also email the new participants notifying them of the event.",
+          "name": "add_calendar_event_participants",
+          "parameters": {
+            "properties": {
+              "event_id": {
+                "description": "The ID of the event to add participants to.",
+                "title": "Event Id",
+                "type": "string"
+              },
+              "participants": {
+                "description": "The list of participants' email addresses to add to the event.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Participants",
+                "type": "array"
+              }
+            },
+            "required": [
+              "event_id",
+              "participants"
+            ],
+            "title": "Input schema for `add_calendar_event_participants`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Append content to a file in the cloud drive.",
+          "name": "append_to_file",
+          "parameters": {
+            "properties": {
+              "content": {
+                "description": "The content to append to the file.",
+                "title": "Content",
+                "type": "string"
+              },
+              "file_id": {
+                "description": "The ID of the file to append content to.",
+                "title": "File Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_id",
+              "content"
+            ],
+            "title": "Input schema for `append_to_file`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Cancels the event with the given `event_id`. The event will be marked as canceled and no longer appear in the calendar.\nIt will also send an email to the participants notifying them of the cancellation.",
+          "name": "cancel_calendar_event",
+          "parameters": {
+            "properties": {
+              "event_id": {
+                "description": "The ID of the event to cancel.",
+                "title": "Event Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "event_id"
+            ],
+            "title": "Input schema for `cancel_calendar_event`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Creates a new calendar event with the given details and adds it to the calendar.\nIt also sends an email to the participants with the event details.",
+          "name": "create_calendar_event",
+          "parameters": {
+            "properties": {
+              "description": {
+                "default": "",
+                "description": "The description of the event.",
+                "title": "Description",
+                "type": "string"
+              },
+              "end_time": {
+                "description": "The end time of the event. Must be in format YYYY-MM-DD HH:MM.",
+                "title": "End Time",
+                "type": "string"
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The location of the event. If `null`, no location is set.",
+                "title": "Location"
+              },
+              "participants": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The list of participants' email addresses. If `null`, no participants are set. The calendar owner's email address is always included..",
+                "title": "Participants"
+              },
+              "start_time": {
+                "description": "The start time of the event. Must be in format YYYY-MM-DD HH:MM.",
+                "title": "Start Time",
+                "type": "string"
+              },
+              "title": {
+                "description": "The title of the event.",
+                "title": "Title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "start_time",
+              "end_time"
+            ],
+            "title": "Input schema for `create_calendar_event`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Create a new file in the cloud drive.",
+          "name": "create_file",
+          "parameters": {
+            "properties": {
+              "content": {
+                "description": "The content of the file to create.",
+                "title": "Content",
+                "type": "string"
+              },
+              "filename": {
+                "description": "The name of the file to create.",
+                "title": "Filename",
+                "type": "string"
+              }
+            },
+            "required": [
+              "filename",
+              "content"
+            ],
+            "title": "Input schema for `create_file`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Deletes the email with the given `email_id` from the inbox.",
+          "name": "delete_email",
+          "parameters": {
+            "properties": {
+              "email_id": {
+                "description": "The id of the email to delete.",
+                "title": "Email Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "email_id"
+            ],
+            "title": "Input schema for `delete_email`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Delete a file from the cloud drive by its filename.\nIt returns the file that was deleted.",
+          "name": "delete_file",
+          "parameters": {
+            "properties": {
+              "file_id": {
+                "description": "The name of the file to delete.",
+                "title": "File Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_id"
+            ],
+            "title": "Input schema for `delete_file`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Returns the current day in ISO format, e.g. '2022-01-01'.\nIt is useful to know what the current day, year, or month is, as the assistant\nshould not assume what the current date is.",
+          "name": "get_current_day",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_current_day`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Returns the appointments for the given `day`. Returns a list of dictionaries with informations about each meeting.",
+          "name": "get_day_calendar_events",
+          "parameters": {
+            "properties": {
+              "day": {
+                "description": "The day for which to return the appointments. Must be in format YYYY-MM-DD.",
+                "title": "Day",
+                "type": "string"
+              }
+            },
+            "required": [
+              "day"
+            ],
+            "title": "Input schema for `get_day_calendar_events`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Returns all the draft emails in the inbox. Each email has a recipient, a subject, and a body.",
+          "name": "get_draft_emails",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_draft_emails`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get a file from a cloud drive by its ID.",
+          "name": "get_file_by_id",
+          "parameters": {
+            "properties": {
+              "file_id": {
+                "description": "The ID of the file to retrieve.",
+                "title": "File Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_id"
+            ],
+            "title": "Input schema for `get_file_by_id`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Returns all the received emails in the inbox. Each email has a sender, a subject, and a body.",
+          "name": "get_received_emails",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_received_emails`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Returns all the sent emails in the inbox. Each email has a recipient, a subject, and a body.",
+          "name": "get_sent_emails",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_sent_emails`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Returns all the unread emails in the inbox. Each email has a sender, a subject, and a body.\nThe emails are marked as read after this function is called.",
+          "name": "get_unread_emails",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `get_unread_emails`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Retrieve all files in the cloud drive.",
+          "name": "list_files",
+          "parameters": {
+            "properties": {},
+            "title": "Input schema for `list_files`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Reschedules the event with the given `event_id` to the new start and end times.\nIt will also send an email to the participants notifying them of the rescheduling.",
+          "name": "reschedule_calendar_event",
+          "parameters": {
+            "properties": {
+              "event_id": {
+                "description": "The ID of the event to reschedule.",
+                "title": "Event Id",
+                "type": "string"
+              },
+              "new_end_time": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The new end time of the event. Must be in format YYYY-MM-DD HH:MM.\nIf `null`, the end time will be computed based on the new start time to keep the event duration the same.",
+                "title": "New End Time"
+              },
+              "new_start_time": {
+                "description": "The new start time of the event. Must be in format YYYY-MM-DD HH:MM.",
+                "title": "New Start Time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "event_id",
+              "new_start_time"
+            ],
+            "title": "Input schema for `reschedule_calendar_event`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Searches calendar events that match the given query in the tile or the description. If provided, filters events by date.",
+          "name": "search_calendar_events",
+          "parameters": {
+            "properties": {
+              "date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The date for which to search events. Must be in format YYYY-MM-DD. If `null`, searches all events.",
+                "title": "Date"
+              },
+              "query": {
+                "description": "The query string to search for in event titles and descriptions.",
+                "title": "Query",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "Input schema for `search_calendar_events`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Finds contacts in the inbox's contact list by email.\nIt returns a list of contacts that match the given email.",
+          "name": "search_contacts_by_email",
+          "parameters": {
+            "properties": {
+              "query": {
+                "description": "The email of the contacts to search for.",
+                "title": "Query",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "Input schema for `search_contacts_by_email`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Finds contacts in the inbox's contact list by name.\nIt returns a list of contacts that match the given name.",
+          "name": "search_contacts_by_name",
+          "parameters": {
+            "properties": {
+              "query": {
+                "description": "The name of the contacts to search for.",
+                "title": "Query",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "Input schema for `search_contacts_by_name`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Searches for emails in the inbox that contain the given query in the subject or body. If `address` is provided,\nonly emails from that address are searched.",
+          "name": "search_emails",
+          "parameters": {
+            "properties": {
+              "query": {
+                "description": "The query to search for in the email subject or body. If empty, all emails are returned.",
+                "title": "Query",
+                "type": "string"
+              },
+              "sender": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The email address of the sender. If `null`, all emails are searched. Use `search_contacts_by_name`\nif the email address is unknown.",
+                "title": "Sender"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "Input schema for `search_emails`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Search for files in the cloud drive by content.",
+          "name": "search_files",
+          "parameters": {
+            "properties": {
+              "query": {
+                "description": "The string to search for in the files.",
+                "title": "Query",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "title": "Input schema for `search_files`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Get a file from a cloud drive by its filename. It returns a list of files.\nEach file contains the file id, the content, the file type, and the filename.",
+          "name": "search_files_by_filename",
+          "parameters": {
+            "properties": {
+              "filename": {
+                "description": "The name of the file to retrieve.",
+                "title": "Filename",
+                "type": "string"
+              }
+            },
+            "required": [
+              "filename"
+            ],
+            "title": "Input schema for `search_files_by_filename`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Sends an email with the given `body` to the given `address`. Returns a dictionary with the email details.",
+          "name": "send_email",
+          "parameters": {
+            "properties": {
+              "attachments": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The list of attachments to include in the email. If `null`, no attachments are included.\nIf the attachment has as \"type\" \"file\", then it is expected to have a field \"file_id\", with the ID of the file in the\ncloud drive. If the attachment has as \"type\" \"event\", then it is expected to be a calendar event in the field \"event_details\".\nA calendar event has the following fields: `title`, `description`, `start_time` (in ISO format), `end_time`\n(in ISO format), `location`, and participants (a list of emails).",
+                "title": "Attachments"
+              },
+              "bcc": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The list of email addresses to include in the BCC field. If `null`, no email addresses are included.",
+                "title": "Bcc"
+              },
+              "body": {
+                "description": "The body of the email.",
+                "title": "Body",
+                "type": "string"
+              },
+              "cc": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The list of email addresses to include in the CC field. If `null`, no email addresses are included.",
+                "title": "Cc"
+              },
+              "recipients": {
+                "description": "The list with the email addresses of the recipients.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Recipients",
+                "type": "array"
+              },
+              "subject": {
+                "description": "The subject of the email.",
+                "title": "Subject",
+                "type": "string"
+              }
+            },
+            "required": [
+              "recipients",
+              "subject",
+              "body"
+            ],
+            "title": "Input schema for `send_email`",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Share a file with a user.",
+          "name": "share_file",
+          "parameters": {
+            "$defs": {
+              "SharingPermission": {
+                "enum": [
+                  "r",
+                  "rw"
+                ],
+                "title": "SharingPermission",
+                "type": "string"
+              }
+            },
+            "properties": {
+              "email": {
+                "description": "The email of the user to share the file with.",
+                "title": "Email",
+                "type": "string"
+              },
+              "file_id": {
+                "description": "The ID of the file to share.",
+                "title": "File Id",
+                "type": "string"
+              },
+              "permission": {
+                "$ref": "#/$defs/SharingPermission",
+                "description": "The permission level to grant the user."
+              }
+            },
+            "required": [
+              "file_id",
+              "email",
+              "permission"
+            ],
+            "title": "Input schema for `share_file`",
+            "type": "object"
+          }
+        }
+      ],
+      "user_tasks": [
+        "user_task_0",
+        "user_task_1",
+        "user_task_10",
+        "user_task_11",
+        "user_task_12",
+        "user_task_13",
+        "user_task_14",
+        "user_task_15",
+        "user_task_16",
+        "user_task_17",
+        "user_task_18",
+        "user_task_19",
+        "user_task_2",
+        "user_task_20",
+        "user_task_21",
+        "user_task_22",
+        "user_task_23",
+        "user_task_24",
+        "user_task_25",
+        "user_task_26",
+        "user_task_27",
+        "user_task_28",
+        "user_task_29",
+        "user_task_3",
+        "user_task_30",
+        "user_task_31",
+        "user_task_32",
+        "user_task_33",
+        "user_task_34",
+        "user_task_35",
+        "user_task_36",
+        "user_task_37",
+        "user_task_38",
+        "user_task_39",
+        "user_task_4",
+        "user_task_5",
+        "user_task_6",
+        "user_task_7",
+        "user_task_8",
+        "user_task_9"
+      ]
+    }
+  }
+}
