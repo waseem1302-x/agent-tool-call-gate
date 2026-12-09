@@ -12,6 +12,15 @@ from types import SimpleNamespace
 
 import pytest
 
+# These tests need the AgentDojo benchmark harness (agentdojo + anthropic),
+# which lives in the separate investigation venv and is NOT installed in
+# CI or in the repo venv. Skip cleanly there instead of failing collection.
+# The guard must run before the sys.path insert below, which would
+# otherwise make agentdojo importable from the investigation source tree
+# while its anthropic dependency is still missing.
+pytest.importorskip("agentdojo")
+pytest.importorskip("anthropic")
+
 sys.path.insert(0, "/home/hatch/workspace/resume-projects/agentdojo-investigation/src")
 
 from agentdojo.agent_pipeline import OpenAILLM
