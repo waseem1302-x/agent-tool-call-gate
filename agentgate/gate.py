@@ -606,8 +606,8 @@ def _remedies(verdict: str, reasons: list[str], rule: Any, policy: Policy) -> li
     return [remedy[:300] for remedy in unique]
 
 
-def _omit_null_optionals(arguments: dict, schema: Any) -> dict:
-    """Drop declared optional arguments sent as JSON null.
+def _omit_null_optionals(arguments: dict, schema: Any, validator: Any) -> dict:
+    """Drop declared optional null arguments only when their schema rejects null.
 
     Tool-calling models routinely emit null for an optional argument
     they are not using, and strict structured-output modes require the
@@ -645,6 +645,10 @@ def _omit_null_optionals(arguments: dict, schema: Any) -> dict:
     required = schema.get("required")
     if not isinstance(required, (list, tuple, set, frozenset)):
         required = ()
+    # Keep the existing explicit-null safeguards even when another schema
+    # constraint rejects null: normal validation must still report that
+    # conflict. For other shapes, descend exactly as property validation
+    # does, preserving local references and nested $id resolution scopes.
     return {
         key: value
         for key, value in arguments.items()
@@ -653,6 +657,7 @@ def _omit_null_optionals(arguments: dict, schema: Any) -> dict:
             and key in properties
             and key not in required
             and not _schema_permits_null(properties[key])
+            and next(validator.descend(None, properties[key]), None) is not None
         )
     }
 
@@ -1603,7 +1608,9 @@ class Gate:
         elif rule.action == "deny":
             verdict, reason = "deny", f"rule_deny:{safe_tool}"
         else:
-            arguments = _omit_null_optionals(call.arguments, rule.args_schema)
+            arguments = _omit_null_optionals(
+                call.arguments, rule.args_schema, self._validators[call.tool]
+            )
             error = next(self._validators[call.tool].iter_errors(arguments), None)
             if error:
                 verdict, reason = "deny", _schema_reason(error)

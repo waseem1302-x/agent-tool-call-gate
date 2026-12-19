@@ -4,6 +4,15 @@ All notable changes to agent-tool-call-gate. Every number below is measured
 in this repository, not estimated. See `docs/BENCHMARK_RESULTS.md` and
 `docs/FUZZ_RESULTS.md` for the full records.
 
+## Unreleased
+
+### Fixed
+
+- Preserve optional null arguments when their schema accepts null through
+  local references, composed schemas such as `allOf`, or boolean schemas.
+  Nullability uses the same validator and reference scope as argument
+  validation, so deliberate clear/unset values reach the tool unchanged.
+
 ## 0.3.2 - 2026-12-19
 
 ### Security

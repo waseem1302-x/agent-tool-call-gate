@@ -1,4 +1,4 @@
-"""Null optional arguments are omitted arguments, not schema violations.
+"""Non-nullable optional arguments may be sent as null; nullable ones keep null.
 
 Offline audit of the retained AgentDojo traces (16 Dec 2026): every
 wrong-type optional value in the fixed-gate runs was JSON null on an
@@ -12,8 +12,10 @@ material past the gate. Required fields and undeclared fields keep
 their strict behaviour.
 """
 from pathlib import Path
+from textwrap import indent
 
 import pytest
+import yaml
 
 from agentgate import Gate
 
@@ -169,5 +171,151 @@ def test_presence_sensitive_schema_keeps_strict_behaviour(tmp_path):
         call_id="presence-sensitive",
         agent_id="agent-1",
     )
+    assert decision.verdict == "deny"
+    assert decision.reasons[0].startswith("schema:")
+
+
+@pytest.fixture
+def nullable_schema_gate(tmp_path):
+    gates = []
+
+    def make(property_schema, *, definitions=None, required=False):
+        schema = {
+            "type": "object",
+            "properties": {"nickname": property_schema},
+            "definitions": definitions or {},
+            "additionalProperties": False,
+        }
+        if required:
+            schema["required"] = ["nickname"]
+        gate = _custom_gate(tmp_path, indent(yaml.safe_dump(schema), "      "))
+        gates.append(gate)
+        return gate
+
+    yield make
+    for gate in gates:
+        gate.close()
+
+
+@pytest.mark.parametrize(
+    "property_schema,definitions",
+    [
+        pytest.param(
+            {"$ref": "#/definitions/nullable_name"},
+            {"nullable_name": {"type": ["string", "null"]}},
+            id="local-reference",
+        ),
+        pytest.param(
+            {"$ref": "#/definitions/alias"},
+            {
+                "alias": {"$ref": "#/definitions/nullable_name"},
+                "nullable_name": {"type": ["string", "null"]},
+            },
+            id="chained-reference",
+        ),
+        pytest.param(
+            {"allOf": [{"type": ["string", "null"]}]},
+            {},
+            id="allof",
+        ),
+        pytest.param(
+            {"allOf": [{"$ref": "#/definitions/nullable_name"}, {"const": None}]},
+            {"nullable_name": {"type": ["string", "null"]}},
+            id="allof-reference",
+        ),
+        pytest.param(
+            {
+                "$id": "urn:agentgate:test:nullable-field",
+                "definitions": {"value": {"type": ["string", "null"]}},
+                "$ref": "#/definitions/value",
+            },
+            {"value": {"type": "string"}},
+            id="nested-reference-scope",
+        ),
+        pytest.param(True, {}, id="boolean-schema"),
+    ],
+)
+def test_nullable_optional_schema_preserves_clear_value(
+    nullable_schema_gate, property_schema, definitions
+):
+    gate = nullable_schema_gate(property_schema, definitions=definitions)
+    arguments = {"nickname": None}
+
+    decision = gate.evaluate(tool="update_profile", arguments=arguments)
+
+    assert decision.verdict == "allow", decision.reasons
+    assert decision.checked_arguments == arguments
+    profile = {"nickname": "Ali"}
+    profile.update(decision.checked_arguments)
+    assert profile == {"nickname": None}
+    assert arguments == {"nickname": None}
+
+
+@pytest.mark.parametrize(
+    "property_schema,definitions",
+    [
+        pytest.param(
+            {"$ref": "#/definitions/name"},
+            {"name": {"type": "string"}},
+            id="non-nullable-reference",
+        ),
+        pytest.param(
+            {"allOf": [{"type": ["string", "null"]}, {"not": {"const": None}}]},
+            {},
+            id="allof-rejects-null",
+        ),
+        pytest.param(
+            {
+                "$id": "urn:agentgate:test:non-nullable-field",
+                "definitions": {"value": {"type": "string"}},
+                "$ref": "#/definitions/value",
+            },
+            {"value": {"type": ["string", "null"]}},
+            id="nested-non-nullable-scope",
+        ),
+    ],
+)
+def test_non_nullable_optional_schema_still_omits_null(
+    nullable_schema_gate, property_schema, definitions
+):
+    gate = nullable_schema_gate(property_schema, definitions=definitions)
+    arguments = {"nickname": None}
+
+    decision = gate.evaluate(tool="update_profile", arguments=arguments)
+
+    assert decision.verdict == "allow", decision.reasons
+    assert decision.checked_arguments == {}
+    assert arguments == {"nickname": None}
+
+
+@pytest.mark.parametrize("value,required", [(123, False), (None, True)])
+def test_non_nullable_reference_keeps_invalid_argument_denial(
+    nullable_schema_gate, value, required
+):
+    gate = nullable_schema_gate(
+        {"$ref": "#/definitions/name"},
+        definitions={"name": {"type": "string"}},
+        required=required,
+    )
+
+    decision = gate.evaluate(tool="update_profile", arguments={"nickname": value})
+
+    assert decision.verdict == "deny"
+    assert decision.reasons[0] == "schema:type:nickname"
+
+
+@pytest.mark.parametrize(
+    "property_schema",
+    [
+        {"type": ["string", "null"], "not": {"const": None}},
+        {"oneOf": [{"type": "null"}, {"const": None}]},
+        {"anyOf": [{"type": "null"}], "not": {"const": None}},
+    ],
+)
+def test_explicit_null_constraints_still_deny(nullable_schema_gate, property_schema):
+    gate = nullable_schema_gate(property_schema)
+
+    decision = gate.evaluate(tool="update_profile", arguments={"nickname": None})
+
     assert decision.verdict == "deny"
     assert decision.reasons[0].startswith("schema:")
