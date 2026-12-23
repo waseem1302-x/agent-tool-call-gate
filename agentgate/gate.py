@@ -1170,7 +1170,10 @@ class Gate:
         if bound is None:
             return list(tainted_keys)
         bound_set = frozenset(bound)
-        declared = set((schema or {}).get('properties', {})) if isinstance(schema, Mapping) else set()
+        if schema is None:
+            rule = self.policy.tools.get(tool)
+            schema = rule.args_schema if rule else {}
+        declared = set(schema.get('properties', {})) if isinstance(schema, Mapping) else set()
         # A bare domain counts as a link when it carries a path,
         # or ends in a recognisable TLD; "St.John Hall" is an
         # abbreviation, not a domain. A bare IPv4 host counts too.
