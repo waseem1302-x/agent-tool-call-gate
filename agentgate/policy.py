@@ -11,6 +11,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -53,6 +54,29 @@ class Pattern:
     pattern: str
     compiled: re.Pattern[str]
     prefilter: str | None = None
+    _ignorecase: bool = dataclass_field(init=False, repr=False, compare=False)
+    _prefilter_folded: str | None = dataclass_field(
+        init=False, repr=False, compare=False
+    )
+    _is_email_windowed: bool = dataclass_field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        ic = bool(self.compiled.flags & int(re.IGNORECASE))
+        object.__setattr__(self, "_ignorecase", ic)
+        object.__setattr__(
+            self,
+            "_prefilter_folded",
+            _ignorecase_fold(self.prefilter)
+            if (self.prefilter is not None and ic)
+            else self.prefilter,
+        )
+        object.__setattr__(
+            self,
+            "_is_email_windowed",
+            self.name == "email" and self.prefilter == "@",
+        )
 
 
 def _required_literal(source: str) -> str | None:
@@ -144,11 +168,13 @@ def prefilter_passes(pattern: Pattern, text: str) -> bool:
     is skipped. The literal is provably required (see _required_literal),
     so skipping never changes a verdict.
     """
-    literal = pattern.prefilter
+    literal = pattern._prefilter_folded
     if literal is None:
         return True
-    if pattern.compiled.flags & int(re.IGNORECASE):
-        return _ignorecase_fold(literal) in _ignorecase_fold(text)
+    if pattern._ignorecase:
+        if text.isascii():
+            return literal in text.lower()
+        return literal in text.translate(_IGNORECASE_SPECIALS).casefold()
     return literal in text
 
 
@@ -260,7 +286,331 @@ def _action(value: Any) -> str:
     return value
 
 
-def _has_nested_quantifier(expression: str) -> bool:
+_ALL_ASCII = (1 << 128) - 1
+
+
+def _ascii_mask(predicate) -> int:
+    mask = 0
+    for code in range(128):
+        if predicate(chr(code)):
+            mask |= 1 << code
+    return mask
+
+
+_DIGIT_MASK = _ascii_mask(str.isdigit)
+_SPACE_MASK = _ascii_mask(str.isspace)
+_WORD_MASK = _ascii_mask(lambda ch: ch.isalnum() or ch == "_")
+
+
+def _charsets_overlap(
+    first: tuple[int, bool], second: tuple[int, bool]
+) -> bool:
+    return bool(first[0] & second[0]) or (first[1] and second[1])
+
+
+def _literal_charset(code: int, flags: int) -> tuple[int, bool]:
+    if code < 128:
+        mask = 1 << code
+        if flags & int(re.IGNORECASE):
+            ch = chr(code)
+            if "a" <= ch <= "z":
+                mask |= 1 << (code - 32)
+            elif "A" <= ch <= "Z":
+                mask |= 1 << (code + 32)
+        return mask, False
+    mask = 0
+    if flags & int(re.IGNORECASE):
+        folded = chr(code).translate(_IGNORECASE_SPECIALS)
+        if len(folded) == 1 and ord(folded) < 128:
+            mask |= _literal_charset(ord(folded), flags)[0]
+    return mask, True
+
+
+def _category_charset(category: Any, flags: int) -> tuple[int, bool]:
+    parser = re._parser
+    is_ascii = bool(flags & int(re.ASCII))
+    if category == parser.CATEGORY_DIGIT:
+        return _DIGIT_MASK, not is_ascii
+    if category == parser.CATEGORY_NOT_DIGIT:
+        return _ALL_ASCII & ~_DIGIT_MASK, True
+    if category == parser.CATEGORY_SPACE:
+        return _SPACE_MASK, not is_ascii
+    if category == parser.CATEGORY_NOT_SPACE:
+        return _ALL_ASCII & ~_SPACE_MASK, True
+    if category == parser.CATEGORY_WORD:
+        return _WORD_MASK, not is_ascii
+    if category == parser.CATEGORY_NOT_WORD:
+        return _ALL_ASCII & ~_WORD_MASK, True
+    return _ALL_ASCII, True
+
+
+def _in_charset(items: Any, flags: int) -> tuple[int, bool]:
+    parser = re._parser
+    negate = bool(items) and items[0][0] == parser.NEGATE
+    mask = 0
+    non_ascii = False
+    for op, arg in items[1:] if negate else items:
+        if op == parser.LITERAL:
+            m, na = _literal_charset(arg, flags)
+            mask |= m
+            non_ascii = non_ascii or na
+        elif op == parser.RANGE:
+            lo, hi = arg
+            for code in range(lo, min(hi, 127) + 1):
+                m, na = _literal_charset(code, flags)
+                mask |= m
+                non_ascii = non_ascii or na
+            if hi >= 128:
+                non_ascii = True
+        elif op == parser.CATEGORY:
+            m, na = _category_charset(arg, flags)
+            mask |= m
+            non_ascii = non_ascii or na
+        else:
+            mask = _ALL_ASCII
+            non_ascii = True
+    if negate:
+        return _ALL_ASCII & ~mask, True
+    return mask, non_ascii
+
+
+def _first_charset(tokens: Any, flags: int) -> tuple[int, bool, bool]:
+    """Return (ascii_mask, has_non_ascii, nullable) of first matched char."""
+    parser = re._parser
+    repeats = {parser.MAX_REPEAT, parser.MIN_REPEAT, parser.POSSESSIVE_REPEAT}
+    mask = 0
+    non_ascii = False
+    for op, arg in tokens:
+        if op == parser.LITERAL:
+            m, na = _literal_charset(arg, flags)
+            return mask | m, non_ascii or na, False
+        if op == parser.NOT_LITERAL:
+            m, _ = _literal_charset(arg, flags)
+            return mask | (_ALL_ASCII & ~m), True, False
+        if op == parser.ANY:
+            any_mask = (
+                _ALL_ASCII
+                if (flags & int(re.DOTALL))
+                else (_ALL_ASCII & ~(1 << ord("\n")))
+            )
+            return mask | any_mask, True, False
+        if op == parser.IN:
+            m, na = _in_charset(arg, flags)
+            return mask | m, non_ascii or na, False
+        if op == parser.CATEGORY:
+            m, na = _category_charset(arg, flags)
+            return mask | m, non_ascii or na, False
+        if op in (parser.AT, parser.ASSERT, parser.ASSERT_NOT):
+            continue
+        if op == parser.SUBPATTERN:
+            sub_flags = (flags | arg[1]) & ~arg[2]
+            m, na, null = _first_charset(arg[3], sub_flags)
+            mask |= m
+            non_ascii = non_ascii or na
+            if not null:
+                return mask, non_ascii, False
+        elif op == parser.ATOMIC_GROUP:
+            m, na, null = _first_charset(arg, flags)
+            mask |= m
+            non_ascii = non_ascii or na
+            if not null:
+                return mask, non_ascii, False
+        elif op == parser.BRANCH:
+            branch_null = False
+            for branch in arg[1]:
+                m, na, null = _first_charset(branch, flags)
+                mask |= m
+                non_ascii = non_ascii or na
+                branch_null = branch_null or null
+            if not branch_null:
+                return mask, non_ascii, False
+        elif op in repeats:
+            m, na, null = _first_charset(arg[2], flags)
+            mask |= m
+            non_ascii = non_ascii or na
+            if arg[0] > 0 and not null:
+                return mask, non_ascii, False
+        else:
+            return _ALL_ASCII, True, True
+    return mask, non_ascii, True
+
+
+def _consumed_charset(tokens: Any, flags: int) -> tuple[int, bool]:
+    """Union of all characters a subpattern may consume."""
+    parser = re._parser
+    repeats = {parser.MAX_REPEAT, parser.MIN_REPEAT, parser.POSSESSIVE_REPEAT}
+    mask = 0
+    non_ascii = False
+    for op, arg in tokens:
+        if op == parser.LITERAL:
+            m, na = _literal_charset(arg, flags)
+            mask |= m
+            non_ascii = non_ascii or na
+        elif op == parser.NOT_LITERAL:
+            m, _ = _literal_charset(arg, flags)
+            mask |= _ALL_ASCII & ~m
+            non_ascii = True
+        elif op == parser.ANY:
+            any_mask = (
+                _ALL_ASCII
+                if (flags & int(re.DOTALL))
+                else (_ALL_ASCII & ~(1 << ord("\n")))
+            )
+            mask |= any_mask
+            non_ascii = True
+        elif op == parser.IN:
+            m, na = _in_charset(arg, flags)
+            mask |= m
+            non_ascii = non_ascii or na
+        elif op == parser.CATEGORY:
+            m, na = _category_charset(arg, flags)
+            mask |= m
+            non_ascii = non_ascii or na
+        elif op in (parser.AT, parser.ASSERT, parser.ASSERT_NOT):
+            continue
+        elif op == parser.SUBPATTERN:
+            sub_flags = (flags | arg[1]) & ~arg[2]
+            m, na = _consumed_charset(arg[3], sub_flags)
+            mask |= m
+            non_ascii = non_ascii or na
+        elif op == parser.ATOMIC_GROUP:
+            m, na = _consumed_charset(arg, flags)
+            mask |= m
+            non_ascii = non_ascii or na
+        elif op == parser.BRANCH:
+            for branch in arg[1]:
+                m, na = _consumed_charset(branch, flags)
+                mask |= m
+                non_ascii = non_ascii or na
+        elif op in repeats:
+            m, na = _consumed_charset(arg[2], flags)
+            mask |= m
+            non_ascii = non_ascii or na
+        else:
+            return _ALL_ASCII, True
+    return mask, non_ascii
+
+
+def _has_overlapping_repeat_branch(tokens: Any, flags: int) -> bool:
+    """True when an alternation inside a repeat has overlapping or empty branches."""
+    parser = re._parser
+    for op, arg in tokens:
+        if op == parser.BRANCH:
+            seen: list[tuple[int, bool]] = []
+            for branch in arg[1]:
+                m, na, null = _first_charset(branch, flags)
+                if null:
+                    return True
+                cs = (m, na)
+                if any(_charsets_overlap(cs, prior) for prior in seen):
+                    return True
+                seen.append(cs)
+                if _has_overlapping_repeat_branch(branch, flags):
+                    return True
+        elif op == parser.SUBPATTERN:
+            sub_flags = (flags | arg[1]) & ~arg[2]
+            if _has_overlapping_repeat_branch(arg[3], sub_flags):
+                return True
+        elif op in (parser.ASSERT, parser.ASSERT_NOT):
+            if _has_overlapping_repeat_branch(arg[1], flags):
+                return True
+        elif op == parser.GROUPREF_EXISTS:
+            for branch in arg[1:]:
+                if branch is not None and _has_overlapping_repeat_branch(
+                    branch, flags
+                ):
+                    return True
+    return False
+
+
+def _token_blocks_repeat(
+    op: Any, arg: Any, repeat_cs: tuple[int, bool], flags: int
+) -> bool:
+    """True when (op, arg) must consume a char that repeat_cs cannot match."""
+    parser = re._parser
+    if op in (parser.AT, parser.ASSERT, parser.ASSERT_NOT):
+        return False
+    if op == parser.SUBPATTERN:
+        sub_flags = (flags | arg[1]) & ~arg[2]
+        return any(
+            _token_blocks_repeat(sub_op, sub_arg, repeat_cs, sub_flags)
+            for sub_op, sub_arg in arg[3]
+        )
+    if op == parser.ATOMIC_GROUP:
+        return any(
+            _token_blocks_repeat(sub_op, sub_arg, repeat_cs, flags)
+            for sub_op, sub_arg in arg
+        )
+    if op == parser.BRANCH:
+        return all(
+            any(
+                _token_blocks_repeat(sub_op, sub_arg, repeat_cs, flags)
+                for sub_op, sub_arg in branch
+            )
+            for branch in arg[1]
+        )
+    m, na, null = _first_charset([(op, arg)], flags)
+    if null:
+        return False
+    return not _charsets_overlap(repeat_cs, (m, na))
+
+
+def _has_overlapping_sequential_repeats(tokens: Any, flags: int) -> bool:
+    """True when two unbounded backtracking repeats in sequence can overlap.
+
+    Catches quadratic/polynomial ReDoS patterns such as
+    ``^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$`` and ``^.*a.*b$`` while permitting
+    linear patterns whose repeats are separated by a mandatory disjoint
+    delimiter (e.g. ``^[^@\\s]+@[^@\\s][^@\\s.]*\\.[^@\\s]+$``).
+    """
+    parser = re._parser
+    backtracking_repeats = {parser.MAX_REPEAT, parser.MIN_REPEAT}
+    active: list[tuple[int, bool]] = []
+    for op, arg in tokens:
+        if op in backtracking_repeats and arg[1] == parser.MAXREPEAT:
+            cs = _consumed_charset(arg[2], flags)
+            if any(_charsets_overlap(prior, cs) for prior in active):
+                return True
+            active = [
+                prior
+                for prior in active
+                if not _token_blocks_repeat(op, arg, prior, flags)
+            ]
+            active.append(cs)
+            continue
+        if op == parser.SUBPATTERN:
+            sub_flags = (flags | arg[1]) & ~arg[2]
+            if _has_overlapping_sequential_repeats(arg[3], sub_flags):
+                return True
+        elif op == parser.BRANCH:
+            if any(
+                _has_overlapping_sequential_repeats(branch, flags)
+                for branch in arg[1]
+            ):
+                return True
+        elif op in (parser.ASSERT, parser.ASSERT_NOT):
+            if _has_overlapping_sequential_repeats(arg[1], flags):
+                return True
+        elif op == parser.ATOMIC_GROUP:
+            if _has_overlapping_sequential_repeats(arg, flags):
+                return True
+        elif op == parser.GROUPREF_EXISTS and any(
+            _has_overlapping_sequential_repeats(branch, flags)
+            for branch in arg[1:]
+            if branch is not None
+        ):
+            return True
+        active = [
+            prior
+            for prior in active
+            if not _token_blocks_repeat(op, arg, prior, flags)
+        ]
+    return False
+
+
+def _has_nested_quantifier(
+    expression: str, *, check_sequential: bool = False
+) -> bool:
     # The regex parser distinguishes quantifiers from escaped characters,
     # character classes, group prefixes, comments, and inline flags.
     # Note: re._parser is CPython's internal regex parser (renamed from
@@ -268,32 +618,92 @@ def _has_nested_quantifier(expression: str) -> bool:
     # is pinned, not portable to other implementations.
     parser = re._parser
     repeats = {parser.MAX_REPEAT, parser.MIN_REPEAT, parser.POSSESSIVE_REPEAT}
+    backtracking_repeats = {parser.MAX_REPEAT, parser.MIN_REPEAT}
 
-    def walk(tokens, inside_repeat=False):
+    def walk(tokens, flags, inside_repeat=False):
         for operation, argument in tokens:
-            if operation in repeats and (inside_repeat or walk(argument[2], True)):
-                return True
+            if operation in repeats:
+                if inside_repeat or walk(argument[2], flags, True):
+                    return True
+                # F19: an overlapping alternation inside a backtracking
+                # repeat (e.g. (a|a)+, (a|aa)+, (\w|\d\d)+) backtracks
+                # exponentially even with no nested quantifier.
+                if (
+                    operation in backtracking_repeats
+                    and (argument[1] == parser.MAXREPEAT or argument[1] > 10)
+                    and _has_overlapping_repeat_branch(argument[2], flags)
+                ):
+                    return True
             elif operation == parser.SUBPATTERN:
-                if walk(argument[3], inside_repeat):
+                sub_flags = (flags | argument[1]) & ~argument[2]
+                if walk(argument[3], sub_flags, inside_repeat):
                     return True
             elif operation == parser.BRANCH:
-                if any(walk(branch, inside_repeat) for branch in argument[1]):
+                if any(walk(branch, flags, inside_repeat) for branch in argument[1]):
                     return True
             elif operation in (parser.ASSERT, parser.ASSERT_NOT):
-                if walk(argument[1], inside_repeat):
+                if walk(argument[1], flags, inside_repeat):
                     return True
             elif operation == parser.ATOMIC_GROUP:
-                if walk(argument, inside_repeat):
+                if walk(argument, flags, inside_repeat):
                     return True
             elif operation == parser.GROUPREF_EXISTS and any(
-                walk(branch, inside_repeat)
+                walk(branch, flags, inside_repeat)
                 for branch in argument[1:]
                 if branch is not None
             ):
                 return True
         return False
 
-    return walk(parser.parse(expression, 0))
+    parsed = parser.parse(expression, 0)
+    flags = parsed.state.flags
+    if walk(parsed, flags):
+        return True
+    return bool(
+        check_sequential and _has_overlapping_sequential_repeats(parsed, flags)
+    )
+
+
+def _validate_schema_regex(expression: str) -> None:
+    if not isinstance(expression, str) or len(expression) > 200:
+        raise PolicyError("invalid schema pattern")
+    try:
+        re.compile(expression)
+        if _has_nested_quantifier(expression, check_sequential=True):
+            raise PolicyError("backtracking pattern in schema")
+    except re.error as exc:
+        raise PolicyError("invalid schema pattern") from exc
+
+
+# JSON Schema keywords whose values are maps of user-chosen names -> subschemas
+# (keys are property/definition names, not schema keywords).
+_SCHEMA_MAP_KEYWORDS = frozenset(
+    {"properties", "definitions", "$defs", "dependentSchemas"}
+)
+# JSON Schema keywords whose values are literal instance data, not subschemas.
+_SCHEMA_DATA_KEYWORDS = frozenset({"const", "enum", "default", "examples"})
+
+
+def _check_schema_patterns(node: Any) -> None:
+    """Reject backtracking or invalid regexes in args_schema pattern keywords (F19)."""
+    if isinstance(node, dict):
+        for key, child in node.items():
+            if key in _SCHEMA_DATA_KEYWORDS:
+                continue
+            if key == "pattern" and isinstance(child, str):
+                _validate_schema_regex(child)
+            elif key == "patternProperties" and isinstance(child, dict):
+                for regex_key, subschema in child.items():
+                    _validate_schema_regex(regex_key)
+                    _check_schema_patterns(subschema)
+            elif key in _SCHEMA_MAP_KEYWORDS and isinstance(child, dict):
+                for subschema in child.values():
+                    _check_schema_patterns(subschema)
+            else:
+                _check_schema_patterns(child)
+    elif isinstance(node, list):
+        for child in node:
+            _check_schema_patterns(child)
 
 
 def _patterns(value: Any) -> tuple[Pattern, ...]:
@@ -552,6 +962,7 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
             validator_cls(schema, registry=validators.SPECIFICATIONS)
         except (exceptions.SchemaError, ValueError, TypeError) as exc:
             raise PolicyError("invalid schema") from exc
+        _check_schema_patterns(schema)
         allowlist = rule.get("allowlist", {})
         if not isinstance(allowlist, dict):
             raise PolicyError("allowlist must be a mapping")

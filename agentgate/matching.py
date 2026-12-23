@@ -10,37 +10,63 @@ from __future__ import annotations
 import functools
 from collections.abc import Iterator
 
-from .policy import Pattern, prefilter_passes
+from .policy import _IGNORECASE_SPECIALS, Pattern, prefilter_passes
 
 
 def matches(pattern: Pattern, text: str) -> Iterator[tuple[int, int]]:
     if not prefilter_passes(pattern, text):
         return
-    if pattern.name != "email" or pattern.prefilter != "@":
+    if not pattern._is_email_windowed:
         yield from ((m.start(), m.end()) for m in pattern.compiled.finditer(text))
         return
-    # One bounded window per at-sign; duplicate/overlapping matches are merged
-    # by the redactor, and scoring only needs the first match.
+    # One bounded, disjoint window per at-sign (F20): neither local-part nor
+    # domain contains "@", so bounding by (prev_at + 1, next_at) guarantees
+    # every character is scanned at most once and spans are ordered with no
+    # duplicates.
+    prev_at = -1
     index = text.find("@")
     while index >= 0:
-        start = max(0, index - 128)
+        next_at = text.find("@", index + 1)
+        start = max(prev_at + 1, index - 128)
         end = min(len(text), index + 256)
+        if next_at >= 0:
+            end = min(end, next_at)
         for match in pattern.compiled.finditer(text[start:end]):
             yield start + match.start(), start + match.end()
-        index = text.find("@", index + 1)
+        prev_at = index
+        index = next_at
+
+
+def _has_email_windowed(pattern: Pattern, text: str) -> bool:
+    prev_at = -1
+    index = text.find("@")
+    while index >= 0:
+        next_at = text.find("@", index + 1)
+        start = max(prev_at + 1, index - 128)
+        end = min(len(text), index + 256)
+        if next_at >= 0:
+            end = min(end, next_at)
+        if pattern.compiled.search(text[start:end]):
+            return True
+        prev_at = index
+        index = next_at
+    return False
 
 
 def _has_pattern_uncached(pattern: Pattern, text: str) -> bool:
-    if not prefilter_passes(pattern, text):
-        return False
-    if pattern.name != "email" or pattern.prefilter != "@":
+    literal = pattern._prefilter_folded
+    if literal is not None:
+        if pattern._ignorecase:
+            if text.isascii():
+                if literal not in text.lower():
+                    return False
+            elif literal not in text.translate(_IGNORECASE_SPECIALS).casefold():
+                return False
+        elif literal not in text:
+            return False
+    if not pattern._is_email_windowed:
         return pattern.compiled.search(text) is not None
-    index = text.find("@")
-    while index >= 0:
-        if pattern.compiled.search(text[max(0, index - 128) : index + 256]):
-            return True
-        index = text.find("@", index + 1)
-    return False
+    return _has_email_windowed(pattern, text)
 
 
 # Long-text-only memoisation (CI latency fix, Dec 2026): the same
@@ -64,9 +90,22 @@ _has_pattern_cached_long = functools.lru_cache(maxsize=128)(_has_pattern_uncache
 
 
 def has_pattern(pattern: Pattern, text: str) -> bool:
-    if _HAS_PATTERN_CACHE_MIN_LEN < len(text) <= _HAS_PATTERN_CACHE_MAX_LEN:
+    n = len(text)
+    if _HAS_PATTERN_CACHE_MIN_LEN < n <= _HAS_PATTERN_CACHE_MAX_LEN:
         return _has_pattern_cached_long(pattern, text)
-    return _has_pattern_uncached(pattern, text)
+    literal = pattern._prefilter_folded
+    if literal is not None:
+        if pattern._ignorecase:
+            if text.isascii():
+                if literal not in text.lower():
+                    return False
+            elif literal not in text.translate(_IGNORECASE_SPECIALS).casefold():
+                return False
+        elif literal not in text:
+            return False
+    if not pattern._is_email_windowed:
+        return pattern.compiled.search(text) is not None
+    return _has_email_windowed(pattern, text)
 
 
 has_pattern.cache_info = _has_pattern_cached_long.cache_info

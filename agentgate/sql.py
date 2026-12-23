@@ -310,6 +310,15 @@ def _read_tables_one(sql: str) -> set[str] | None:
                 return None
             want_table = True
             from_depths.add(depth)
+        elif token.kind == "word" and token.value.upper() == "TABLE":
+            if want_table:
+                # FROM TABLE(collection): keep want_table so "(" fails closed.
+                i += 1
+                continue
+            # PostgreSQL / MySQL 8+ query term (F24): UNION [ALL] TABLE t,
+            # INTERSECT TABLE t, EXCEPT TABLE t, (TABLE t).
+            want_table = True
+            from_depths.add(depth)
         elif token.kind == "word" and token.value.upper() in {
             "WHERE",
             "GROUP",

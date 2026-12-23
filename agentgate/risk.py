@@ -43,8 +43,10 @@ def _readings(value: Any) -> Iterator[str]:
     def pairs(item: Any) -> Iterator[str]:
         if isinstance(item, dict):
             for key, child in item.items():
-                if isinstance(key, str) and isinstance(child, str):
-                    yield key + "=" + child
+                if isinstance(key, str) and (
+                    isinstance(child, str) or type(child) in (int, float)
+                ):
+                    yield key + "=" + str(child)
                 yield from pairs(child)
         elif isinstance(item, list):
             for child in item:
@@ -56,6 +58,8 @@ def _readings(value: Any) -> Iterator[str]:
     def collect(item: Any) -> None:
         if isinstance(item, str):
             joined.append(item)
+        elif type(item) in (int, float):
+            joined.append(str(item))
         elif isinstance(item, dict):
             for child in item.values():
                 collect(child)

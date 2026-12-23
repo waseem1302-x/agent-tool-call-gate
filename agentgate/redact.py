@@ -55,6 +55,8 @@ def _redact_pem_blocks(value: str) -> str:
     position is examined by one BEGIN search and at most one END
     search, and a missing END ends the scan.
     """
+    if "-----BEGIN" not in value:
+        return value
     parts: list[str] = []
     position = 0
     while True:
@@ -87,13 +89,16 @@ def _redact_string(value: str, policy: Policy) -> str:
                 return f"[REDACTED:{pattern.name}]"
             continue
         # A direct hit does not guarantee another obfuscated hit is absent.
-        # Scan the gaps so direct hits retain span redaction.
+        # Scan the non-empty gaps (sorted spans, F20) so direct hits retain
+        # span redaction without redundant scans on empty/unsorted slices.
         gaps = []
         start = 0
-        for left, right in spans:
-            gaps.append(value[start:left])
+        for left, right in sorted(spans):
+            if left > start:
+                gaps.append(value[start:left])
             start = max(start, right)
-        gaps.append(value[start:])
+        if start < len(value):
+            gaps.append(value[start:])
         for gap in gaps:
             if any(has_pattern(pattern, variant) for variant in scan_variants(gap)[1:]):
                 return f"[REDACTED:{pattern.name}]"
@@ -219,14 +224,29 @@ def _join_redacted_container(value: Any, policy: Policy) -> Any:
             # split matches inside no single leaf, so every
             # overlapped leaf is marked.
             explained = []
+            direct_explained = True
             for leaf in overlapped:
                 piece = plain[max(start, leaf[2]) : min(end, leaf[3])]
-                if any(pattern_matches(pattern, piece)) or any(
+                if any(pattern_matches(pattern, piece)):
+                    explained.append(leaf)
+                elif any(
                     pattern_matches(pattern, strip_join_separators(piece))
                 ):
                     explained.append(leaf)
+                    direct_explained = False
             if explained:
+                if direct_explained:
+                    # Each explaining leaf matches this pattern on its
+                    # own without stripping separators, so leave it to
+                    # per-value redaction (which enforces credential-
+                    # before-PII priority and exact span redaction).
+                    return
                 overlapped = explained
+        elif len(overlapped) == 1:
+            leaf = overlapped[0]
+            piece = plain[max(start, leaf[2]) : min(end, leaf[3])]
+            if any(pattern_matches(pattern, piece)):
+                return
         for path, _, _, _ in overlapped:
             overlaps.setdefault(path, pattern.name)
 
@@ -277,7 +297,9 @@ def _join_redacted_container(value: Any, policy: Policy) -> Any:
         return value
 
     def rebuild(item: Any, path: tuple) -> Any:
-        if path in overlaps and isinstance(item, (str, int, float)):
+        if path in overlaps and (
+            isinstance(item, str) or type(item) in (int, float)
+        ):
             return f"[REDACTED:{overlaps[path]}]"
         if isinstance(item, str):
             return item
@@ -318,28 +340,40 @@ def redact(value: Any, policy: Policy) -> Any:
                     candidate = f"{redacted_key}#{suffix}"
                 next_suffix[redacted_key] = suffix + 1
                 redacted_key = candidate
-            if isinstance(key, str) and isinstance(item, str):
+            if isinstance(key, str) and (
+                isinstance(item, str) or type(item) in (int, float)
+            ):
                 # A credential carried as a label plus a value, e.g.
-                # {"api_key": "<token>"}, is the same credential as the
-                # flat "api_key = <token>" spelling: detection checks
-                # the joined pair, so redaction must too, or the exact
-                # value lands in the audit log. But the match must not
-                # come from the key alone: a field named by an email
-                # address would otherwise redact its innocent value.
-                joined = key + "=" + item
+                # {"api_key": "<token>"} or {"api_key": 1234567890123456},
+                # is the same credential as the flat "api_key = <token>"
+                # spelling: detection checks the joined pair, so redaction
+                # must too, or the exact value lands in the audit log. But
+                # the match must not come from the key alone: a field named
+                # by an email address would otherwise redact its innocent
+                # value.
+                joined = key + "=" + str(item)
                 # The variants are built once, outside the per-pattern
                 # loop: rebuilding them for every pattern costs a full
-                # rescan of a long value seven times over.
-                key_variants = scan_variants(key)
+                # rescan of a long value seven times over. Check the
+                # joined pair first and fetch key_variants lazily only
+                # when a pattern actually matches the join.
                 joined_variants = scan_variants(joined)
+                key_variants: tuple[str, ...] | None = None
                 for pattern in (*policy.credentials, *policy.pii):
-                    if any(has_pattern(pattern, variant) for variant in key_variants):
-                        continue
-                    if any(
-                        has_pattern(pattern, variant) for variant in joined_variants
+                    if not any(
+                        has_pattern(pattern, variant)
+                        for variant in joined_variants
                     ):
-                        item = f"[REDACTED:{pattern.name}]"
-                        break
+                        continue
+                    if key_variants is None:
+                        key_variants = scan_variants(key)
+                    if any(
+                        has_pattern(pattern, variant)
+                        for variant in key_variants
+                    ):
+                        continue
+                    item = f"[REDACTED:{pattern.name}]"
+                    break
             result[redacted_key] = redact(item, policy)
         return result
     if isinstance(value, list):
@@ -350,8 +384,12 @@ def redact(value: Any, policy: Policy) -> Any:
         return [redact(item, policy) for item in value]
     if type(value) in (int, float):
         text = str(value)
-        for pattern in (*policy.credentials, *policy.pii):
-            if has_pattern(pattern, text):
+        patterns = (*policy.credentials, *policy.pii)
+        if patterns and decode_truncated(text):
+            return "[REDACTED:decode_truncated]"
+        variants = scan_variants(text)
+        for pattern in patterns:
+            if any(has_pattern(pattern, variant) for variant in variants):
                 return f"[REDACTED:{pattern.name}]"
         return value
     return value
