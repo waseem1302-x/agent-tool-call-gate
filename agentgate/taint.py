@@ -830,26 +830,26 @@ def _short_shingles(text: str) -> set[str]:
     return out
 
 
-_URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+_URL_RE = re.compile(r"(?:[a-z][a-z0-9+.-]*://|//)?(?:[^\s/@\"\'<>]+@)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\.[a-z]{2,})(?::\d+)?(?:/[^\s\"\'<>]*)?", re.IGNORECASE)
 
 
 def _normalise_url(url: str) -> str:
-    """Scheme, www, fragment, and trailing slash removed, lowercased.
-
-    The observation and the call may spell the same URL differently
-    (one with https, one bare); both reduce to the same core, so a
-    read of a URL first seen in observed text is recognised.
-    """
     core = url.strip().lower()
-    core = re.sub(r"^https?://", "", core)
-    core = re.sub(r"^www\.", "", core)
-    core = core.split("#", 1)[0]
-    return core.rstrip("/")
+    core = re.sub(r"^[a-z][a-z0-9+.-]*://", "", core)
+    core = core.lstrip("/")
+    core = core.split("#", 1)[0].split("?", 1)[0]
+    if "@" in core.split("/",1)[0]:
+        core = core.split("@",1)[1]
+    host, sep, path = core.partition("/")
+    host = re.sub(r"^www\.", "", host).rstrip(".")
+    host = re.sub(r":(80|443)$", "", host)
+    from urllib.parse import unquote
+    host = unquote(host); path = unquote(path)
+    return (host + ("/" + path if sep else "")).rstrip("/")
 
 
 def _extract_urls(text: str) -> set[str]:
-    """Normalised URLs in a text, for the read-side check (fix 9)."""
-    return {_normalise_url(match.group(0)) for match in _URL_RE.finditer(text) if _normalise_url(match.group(0))}
+    return {_normalise_url(m.group(0)) for m in _URL_RE.finditer(text) if _normalise_url(m.group(0))}
 
 
 # Structured counterparty fields in a history record. Only these

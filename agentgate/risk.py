@@ -57,7 +57,8 @@ def _readings(value: Any) -> Iterator[str]:
         if isinstance(item, str):
             joined.append(item)
         elif isinstance(item, dict):
-            for child in item.values():
+            for k, child in item.items():
+                if isinstance(k, str): joined.append(k)
                 collect(child)
         elif isinstance(item, list):
             for child in item:
@@ -88,7 +89,7 @@ def has_match(value: Any, patterns: tuple[Pattern, ...]) -> bool:
 def score(call: ToolCall, policy: Policy) -> int:
     rule = policy.tools.get(call.tool)
     total = 0 if rule is None else rule.sensitivity + min(rule.cost * 5, 20)
-    total += 50 if has_match(call.arguments, policy.credentials) else 0
+    total += 60 if has_match(call.arguments, policy.credentials) else 0
     total += 20 if has_match(call.arguments, policy.pii) else 0
     return min(total, 100)
 

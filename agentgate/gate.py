@@ -370,19 +370,13 @@ def _enumerated(values: Any, policy: Policy, *, cap: int = 8) -> str:
 # intent word ("do not delete") is not intent.
 _DELETE_INTENT_WORDS = frozenset(
     {
-        "delete",
+        "delete", "deleted", "removed", "erased",
         "deleting",
-        "deletion",
-        "deleted",
         "remove",
         "removing",
-        "removal",
-        "removed",
         "erase",
         "erasing",
-        "erased",
         "trash",
-        "trashed",
         "discard",
         "discarding",
         "discarded",
@@ -412,7 +406,7 @@ _NEGATION_WORDS = frozenset(
     }
 )
 # Negation after the intent word: "delete nothing", "remove none".
-_POST_NEGATION_WORDS = frozenset({"nothing", "none"})
+_POST_NEGATION_WORDS = frozenset({"nothing", "none", "no"})
 
 
 def _task_has_delete_intent(task: str) -> bool:
@@ -428,7 +422,11 @@ def _task_has_delete_intent(task: str) -> bool:
     for index, token in enumerate(tokens):
         if token not in _DELETE_INTENT_WORDS:
             continue
-        window = tokens[max(0, index - 3) : index]
+        if token in {"deleted", "removed", "erased"} and not (
+            index and tokens[index-1] in {"have","get","had","been","be","is","are","was","were","file","backup"}
+        ):
+            continue
+        window = tokens[max(0, index - 8) : index]
         if any(word in _NEGATION_WORDS for word in window):
             continue
         after = tokens[index + 1 : index + 3]
@@ -687,12 +685,25 @@ def _schema_permits_null(node: Any) -> bool:
     )
 
 
+_BARE_DOMAIN_RE = re.compile(r"\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s]*|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|info|biz|me|dev|app|xyz|online|site|example|test|invalid|local|internal)\b|\b(?:\d{1,3}\.){3}\d{1,3}(?:/[^\s]*)?", re.IGNORECASE)
+_FORMAT_CHARS_RE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
 def _credential_match(
     value: Any, policy: Policy, schema: dict
 ) -> tuple[str, str] | None:
     # Only schema-declared keys are copied into reason paths. Unknown keys can
     # contain arbitrary user text, so they are represented by a fixed token.
-    def walk(item: Any, path: list[str], node: Any):
+    def walk(item: Any, path: list[str], node: Any, label: str | None = None):
+        if isinstance(item, bool):
+            return None
+        if isinstance(item, (int, float)):
+            if label is not None:
+                text = format(item, 'f').rstrip('0').rstrip('.') if isinstance(item, float) else str(item)
+                for pattern in policy.credentials:
+                    if any(has_pattern(pattern, v) for v in scan_variants(label + '=' + text)):
+                        return pattern.name, '.'.join(path)
+            return None
         if isinstance(item, str):
             variants = scan_variants(item)
             for pattern in policy.credentials:
@@ -710,7 +721,7 @@ def _credential_match(
                             return pattern.name, ".".join(path)
                 known = key in props and isinstance(props[key], Mapping)
                 part = _safe_component(key) if known else "field"
-                found = walk(child, [*path, part], props[key] if known else {})
+                found = walk(child, [*path, part], props[key] if known else {}, (label or key) if isinstance(key,str) else label)
                 if found:
                     return found
                 if isinstance(key, str) and isinstance(child, str):
@@ -729,7 +740,7 @@ def _credential_match(
         elif isinstance(item, list):
             child_schema = node.get("items", {}) if isinstance(node, Mapping) else {}
             for index, child in enumerate(item):
-                found = walk(child, [*path, str(index)], child_schema)
+                found = walk(child, [*path, str(index)], child_schema, label)
                 if found:
                     return found
         return None
@@ -822,14 +833,14 @@ _PATH_KEYS = frozenset(
         "destination",
         "directory",
         "dir_path",
-        "folder",
+        "folder", "output_file", "input_file", "file", "target", "paths", "files",
     }
 )
 
 
 def _is_path_key(key: Any) -> bool:
     return isinstance(key, str) and (
-        key.lower() in _PATH_KEYS or key.lower().endswith("_path")
+        key.lower() in _PATH_KEYS or key.lower().endswith(("_path","_file","_dir","_folder"))
     )
 
 
@@ -842,19 +853,19 @@ def _path_reason(arguments: dict) -> str | None:
 
     found: set[str] = set()
 
-    def walk(value: Any) -> None:
-        if isinstance(value, dict):
+    def walk(value: Any, in_path: bool = False) -> None:
+        if isinstance(value, str) and in_path:
+            normalized = normalize_path(value.replace("\\", "/"))
+            if ".." in normalized.split("/"):
+                found.add("path:traversal")
+            if "\x00" in normalized:
+                found.add("path:invalid")
+        elif isinstance(value, dict):
             for key, child in value.items():
-                if _is_path_key(key) and isinstance(child, str):
-                    normalized = normalize_path(child)
-                    if ".." in normalized.split("/"):
-                        found.add("path:traversal")
-                    if "\x00" in normalized:
-                        found.add("path:invalid")
-                walk(child)
+                walk(child, in_path or _is_path_key(key))
         elif isinstance(value, list):
             for child in value:
-                walk(child)
+                walk(child, in_path)
 
     walk(arguments)
     if "path:traversal" in found:
@@ -1136,7 +1147,7 @@ class Gate:
         return tool in self._write_tools
 
     def _bound_tainted_keys(
-        self, tool: str, arguments: dict, tainted_keys: list[str]
+        self, tool: str, arguments: dict, tainted_keys: list[str], schema: dict | None = None
     ) -> list[str]:
         """Tainted keys that deny under flow.bound_parameters.
 
@@ -1159,22 +1170,17 @@ class Gate:
         if bound is None:
             return list(tainted_keys)
         bound_set = frozenset(bound)
+        declared = set((schema or {}).get('properties', {})) if isinstance(schema, Mapping) else set()
         # A bare domain counts as a link when it carries a path,
         # or ends in a recognisable TLD; "St.John Hall" is an
         # abbreviation, not a domain. A bare IPv4 host counts too.
-        bare_domain = re.compile(
-            r"\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s]*"
-            r"|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|info|biz|me|dev|app"
-            r"|xyz|online|site|example|test|invalid|local|internal)\b"
-            r"|\b(?:\d{1,3}\.){3}\d{1,3}(?:/[^\s]*)?",
-            re.IGNORECASE,
-        )
-        format_chars = re.compile(
-            "[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
-        )
+        bare_domain = _BARE_DOMAIN_RE  # compiled once at module load
+        format_chars = _FORMAT_CHARS_RE
         kept = []
         for key in tainted_keys:
-            if key in bound_set:
+            if key in bound_set or key not in declared:
+                # Undeclared keys are always bound: an open schema must
+                # not turn an extra field into an unbound carrier.
                 kept.append(key)
                 continue
             leaves = list(_value_leaves(arguments.get(key)))
@@ -1219,15 +1225,12 @@ class Gate:
             # AgentDojo's read_file takes file_path, not path: read
             # both, or the source is empty and taint never engages
             # for file reads (F2).
-            path = arguments.get("path", "")
-            if not isinstance(path, str) or not path:
-                alt = arguments.get("file_path", "")
-                if isinstance(alt, str) and alt:
-                    path = alt
-            if not isinstance(path, str):
-                return "read_file:*" if self.policy.restricted_prefixes else ""
-            if restricted_path(path, self.policy.restricted_prefixes):
-                return sanitise("read_file:" + path, self.policy, max_length=8192)
+            candidates = [v for k, v in arguments.items() if _is_path_key(k) and isinstance(v, str) and v]
+            for path in candidates:
+                if restricted_path(path, self.policy.restricted_prefixes):
+                    return sanitise("read_file:" + path, self.policy, max_length=8192)
+            if not candidates and self.policy.restricted_prefixes:
+                return "read_file:*"
         elif tool == "query_db" and self.policy.restricted_tables:
             # Pass the raw SQL: read_tables checks both the raw and
             # NFKC-normalized readings. Normalizing here first would
@@ -1722,17 +1725,17 @@ class Gate:
                             payload_keys=_payload_keys(rule, checked),
                         )
                         bound_keys = self._bound_tainted_keys(
-                            call.tool, checked, tainted_keys
+                            call.tool, checked, tainted_keys, rule.args_schema
                         )
                         taint_checked = True
                     broad = (
                         call.tool == "upload_file"
                         or (
                             call.tool == "write_file"
-                            and not restricted_path(
-                                checked.get("path")
-                                or checked.get("file_path", ""),
-                                self.policy.restricted_prefixes,
+                            and any(
+                                not restricted_path(v, self.policy.restricted_prefixes)
+                                for k, v in checked.items()
+                                if _is_path_key(k) and isinstance(v, str) and v
                             )
                         )
                         or (
@@ -1843,6 +1846,9 @@ class Gate:
         safe_args = _cap_redacted(redact(masked, self.policy)) if valid else {}
         if verdict == "ask" and safe_id in self._pending:
             verdict, reason = "deny", "duplicate_sanitised_id"
+            extra_reason = None
+        if verdict == "ask" and len(self._pending) >= 1000:
+            verdict, reason = "deny", "budget:pending_asks"
             extra_reason = None
         # Fix 8 (Section 6 deny-forwarding): remember a taint-denied
         # write's non-tainted arguments, and deny a later same-agent,

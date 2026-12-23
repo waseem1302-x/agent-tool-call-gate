@@ -12,7 +12,7 @@ import unicodedata
 from collections import OrderedDict, namedtuple
 from urllib.parse import unquote
 
-_FORMAT = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+_FORMAT = dict.fromkeys([*range(0x200B,0x2010),*range(0x202A,0x202F),*range(0x2060,0x2065),*range(0x2066,0x206B),0x00AD,0x061C,0x180E,0x034F,0xFEFF,*range(0xE0020,0xE0080)])
 _CONFUSABLES = str.maketrans(
     {
         "а": "a",

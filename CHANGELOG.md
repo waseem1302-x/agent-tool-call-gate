@@ -6,6 +6,10 @@ in this repository, not estimated. See `docs/BENCHMARK_RESULTS.md` and
 
 ## Unreleased
 
+### Security
+
+- Hardened credential, bound-parameter, schema-pattern, path, URL-provenance, destructive-intent and pending-ask handling found in audit; numeric credentials and undeclared extra fields now fail closed.
+
 ### Fixed
 
 - Preserve optional null arguments when their schema accepts null through

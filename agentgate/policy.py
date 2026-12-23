@@ -296,6 +296,22 @@ def _has_nested_quantifier(expression: str) -> bool:
     return walk(parser.parse(expression, 0))
 
 
+def _check_schema_patterns(node: Any) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "pattern" and isinstance(value, str):
+                if len(value) > 200 or _has_nested_quantifier(value):
+                    raise PolicyError("unsafe schema pattern")
+            elif key == "patternProperties" and isinstance(value, dict):
+                for pat in value:
+                    if isinstance(pat, str) and (len(pat) > 200 or _has_nested_quantifier(pat)):
+                        raise PolicyError("unsafe schema pattern")
+            _check_schema_patterns(value)
+    elif isinstance(node, list):
+        for value in node:
+            _check_schema_patterns(value)
+
+
 def _patterns(value: Any) -> tuple[Pattern, ...]:
     if not isinstance(value, list):
         raise PolicyError("patterns must be a list")
@@ -544,6 +560,7 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
             "https://json-schema.org/draft/2020-12/schema"
         ):
             raise PolicyError("unsupported schema dialect")
+        _check_schema_patterns(schema)
         _check_refs(schema, schema)
         _check_ref_cycles(schema)
         try:
