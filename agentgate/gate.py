@@ -855,7 +855,7 @@ def _path_reason(arguments: dict) -> str | None:
 
     def walk(value: Any, in_path: bool = False) -> None:
         if isinstance(value, str) and in_path:
-            normalized = normalize_path(value.replace("\\", "/"))
+            normalized = normalize_path(value)
             if ".." in normalized.split("/"):
                 found.add("path:traversal")
             if "\x00" in normalized:

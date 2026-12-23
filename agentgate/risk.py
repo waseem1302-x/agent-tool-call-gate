@@ -57,8 +57,7 @@ def _readings(value: Any) -> Iterator[str]:
         if isinstance(item, str):
             joined.append(item)
         elif isinstance(item, dict):
-            for k, child in item.items():
-                if isinstance(k, str): joined.append(k)
+            for child in item.values():
                 collect(child)
         elif isinstance(item, list):
             for child in item:
