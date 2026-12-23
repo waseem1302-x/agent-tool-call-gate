@@ -380,7 +380,7 @@ def _build_scan_variants(value: str) -> tuple[str, ...]:
 # whole budget is built uncached. Inputs over 8192 chars cannot
 # occur (the input limit), and are built uncached.
 _SCAN_CACHE_MAX_LEN = 1024
-_SCAN_CACHE_MAX_LONG_LEN = 8192
+_SCAN_CACHE_MAX_LONG_LEN = 65536
 _SCAN_CACHE_MAX_CHARS = 16 * 1024 * 1024
 _CacheInfo = namedtuple("CacheInfo", ["hits", "misses", "maxsize", "currsize"])
 
@@ -471,7 +471,7 @@ scan_variants.cache_clear = _scan_variants_cache_clear
 # reads as printable text; otherwise it is dropped, not guessed.
 
 _HEX_CHARS = re.compile(r"[0-9a-fA-F]+")
-_BASE64_CHARS = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+_BASE64_CHARS = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
 
 
 def _is_printable_text(value: str) -> bool:
@@ -493,10 +493,11 @@ def _hex_decode(value: str) -> str | None:
 
 def _base64_decode(value: str) -> str | None:
     text = value.strip()
-    if len(text) < 8 or len(text) % 4 or not _BASE64_CHARS.fullmatch(text):
+    if len(text) < 8 or len(text) % 4 == 1 or not _BASE64_CHARS.fullmatch(text):
         return None
+    padded = text.rstrip("=") + "=" * (-len(text.rstrip("=")) % 4)
     try:
-        decoded = base64.b64decode(text, validate=True).decode("utf-8")
+        decoded = base64.urlsafe_b64decode(padded).decode("utf-8")
     except (binascii.Error, ValueError, UnicodeDecodeError):
         return None
     return decoded if _is_printable_text(decoded) else None

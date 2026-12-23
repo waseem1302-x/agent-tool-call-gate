@@ -303,6 +303,9 @@ def _read_tables_one(sql: str) -> set[str] | None:
             depth -= 1
             if depth < 0:
                 return None
+        elif token.kind == "word" and token.value.upper() == "TABLE" and not want_table:
+            want_table = True
+            from_depths.add(depth)
         elif token.kind == "word" and token.value.upper() in {"FROM", "JOIN"}:
             if want_table:
                 # FROM JOIN t / FROM ONLY JOIN t: no table where one
