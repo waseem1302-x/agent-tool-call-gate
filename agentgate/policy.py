@@ -257,6 +257,9 @@ class Policy:
     def load(cls, path: str | Path) -> Policy:
         path = Path(path)
         try:
+            # Approval re-reads this file later, possibly after an app chdir.
+            # Keep the load-time location without resolving symlink targets.
+            path = path.absolute()
             raw = path.read_bytes()
             document = yaml.load(raw, Loader=_UniqueLoader)
             return _build_policy(document, path, hashlib.sha256(raw).hexdigest())
