@@ -38,6 +38,9 @@ gate.close()
 ```
 
 `db_path` defaults to `agentgate.db` in the current working directory.
+Relative policy paths are anchored to the working directory at load time,
+so changing directories later does not invalidate an unchanged policy.
+Approvals still recheck the original file, including its current symlink target.
 `Gate` exposes `gate.policy` (the loaded `Policy`) and `gate.audit`
 (the `AuditLog`). Close it when done: `gate.close()`.
 

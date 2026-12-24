@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-tool-call-gate"
-version = "0.3.2"
+version = "0.3.3"
 description = "Deterministic policy enforcement for agent tool calls"
 readme = {file = "README.md", content-type = "text/markdown"}
 license = "MIT"

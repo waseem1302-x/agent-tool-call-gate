@@ -1004,3 +1004,21 @@ def test_example_blocks_one_call_and_allows_one():
     assert result.returncode == 0, result.stderr
     assert "ALLOWED: read_file executed" in result.stdout
     assert "BLOCKED: delete_file denied by gate" in result.stdout
+
+
+def test_langchain_example_allows_denies_and_asks():
+    _require("langchain_core")
+    example = ROOT / "integrations" / "examples" / "langchain_gated_tools.py"
+    assert example.is_file()
+    result = subprocess.run(
+        [sys.executable, str(example)],
+        capture_output=True,
+        check=False,
+        text=True,
+        cwd=str(ROOT),
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ALLOWED:" in result.stdout
+    assert "BLOCKED: delete_file denied by gate" in result.stdout
+    assert "APPROVED:" in result.stdout

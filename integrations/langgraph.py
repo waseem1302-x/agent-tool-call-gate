@@ -5,8 +5,77 @@ from __future__ import annotations
 import copy
 import importlib
 import inspect
+import json
+from collections import OrderedDict
 
 from . import _extract_text, _gate_lock, _observe, _resolve
+
+_MAX_PAUSED_APPROVALS = 256
+
+
+def _approval_key(request):
+    """Identify one checkpointed tool task, consistently across resume."""
+    runtime = getattr(request, "runtime", None)
+    info = getattr(runtime, "execution_info", None)
+    thread = getattr(info, "thread_id", None)
+    namespace = getattr(info, "checkpoint_ns", None)
+    task = getattr(info, "task_id", None)
+    call_id = request.tool_call.get("id")
+    if (
+        isinstance(thread, str) and thread
+        and isinstance(namespace, str)
+        and isinstance(task, str) and task
+        and isinstance(call_id, str)
+    ):
+        return thread, namespace, task, call_id
+    return None
+
+
+class _ApprovalReplay:
+    """Retain only interrupted asks, never completed or ordinary duplicate calls."""
+
+    def __init__(self, gate, lock, agent_id):
+        self.gate = gate
+        self.lock = lock
+        self.agent_id = agent_id
+        self.paused = OrderedDict()
+
+    def prepare(self, request, tool_name):
+        key = _approval_key(request)
+        with self.lock:
+            saved = self.paused.pop(key, None) if key is not None else None
+            if saved is None:
+                decision = _evaluate(
+                    self.gate, self.lock, request, self.agent_id, tool_name
+                )
+            else:
+                signature, original = saved
+                if signature != self._signature(request, tool_name):
+                    raise ValueError("paused tool call changed")
+                decision = copy.deepcopy(original)
+        # Neither the approval hook nor the executor can mutate the saved ask.
+        checked = copy.deepcopy(decision.checked_arguments)
+        snapshot = None
+        if key is not None and decision.verdict == "ask":
+            snapshot = (
+                key, self._signature(request, tool_name), copy.deepcopy(decision)
+            )
+        return decision, checked, snapshot
+
+    def _signature(self, request, tool_name):
+        # JSON preserves distinctions such as True vs 1 that dict equality loses.
+        return tool_name, json.dumps(
+            request.tool_call["args"], sort_keys=True, allow_nan=False
+        )
+
+    def remember(self, snapshot):
+        if snapshot is None:
+            return
+        key, signature, original = snapshot
+        with self.lock:
+            self.paused[key] = signature, original
+            while len(self.paused) > _MAX_PAUSED_APPROVALS:
+                self.paused.popitem(last=False)
 
 
 def _approved(approval) -> bool:
@@ -113,23 +182,24 @@ def _sync_approval(on_ask, decision):
     return approval
 
 
-def gate_wrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
-    """Create a synchronous LangGraph tool-call wrapper."""
+def _wrappers(gate, on_ask, agent_id):
+    """Share interrupted approvals between sync and async execution of a node."""
     _, message_type = _framework()
+    from langgraph.errors import GraphInterrupt
+
     lock = _gate_lock(gate)
+    replay = _ApprovalReplay(gate, lock, agent_id)
 
     def wrapper(request, execute):
         tool_name = request.tool_call["name"]
-        decision = _evaluate(gate, lock, request, agent_id, tool_name)
-        # Snapshot the checked arguments BEFORE the approval hook runs:
-        # the hook receives the decision, and a hook that mutates
-        # decision.checked_arguments must not change what executes
-        # (Phase 6 review, Codex finding 1). The snapshot is a deep
-        # copy, so nested values are frozen too.
-        checked = copy.deepcopy(decision.checked_arguments)
+        decision, checked, snapshot = replay.prepare(request, tool_name)
         allowed = decision.verdict == "allow"
         if decision.verdict == "ask":
-            approval = _sync_approval(on_ask, decision)
+            try:
+                approval = _sync_approval(on_ask, decision)
+            except GraphInterrupt:
+                replay.remember(snapshot)
+                raise
             allowed = _approved(approval) and _resolve(gate, lock, decision, approval)
         if not allowed:
             return _blocked(message_type, request, decision)
@@ -138,24 +208,18 @@ def gate_wrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
             gate, lock, result, message_type, decision, tool_name
         )
 
-    return wrapper
-
-
-def gate_awrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
-    """Create an async LangGraph wrapper; approval hooks may be awaitable."""
-    _, message_type = _framework()
-    lock = _gate_lock(gate)
-
-    async def wrapper(request, execute):
+    async def async_wrapper(request, execute):
         tool_name = request.tool_call["name"]
-        decision = _evaluate(gate, lock, request, agent_id, tool_name)
-        # Snapshot before the approval hook, as in the sync wrapper.
-        checked = copy.deepcopy(decision.checked_arguments)
+        decision, checked, snapshot = replay.prepare(request, tool_name)
         allowed = decision.verdict == "allow"
         if decision.verdict == "ask":
-            approval = on_ask(decision) if on_ask is not None else False
-            if inspect.isawaitable(approval):
-                approval = await approval
+            try:
+                approval = on_ask(decision) if on_ask is not None else False
+                if inspect.isawaitable(approval):
+                    approval = await approval
+            except GraphInterrupt:
+                replay.remember(snapshot)
+                raise
             allowed = _approved(approval) and _resolve(gate, lock, decision, approval)
         if not allowed:
             return _blocked(message_type, request, decision)
@@ -164,15 +228,26 @@ def gate_awrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
             gate, lock, result, message_type, decision, tool_name
         )
 
-    return wrapper
+    return wrapper, async_wrapper
+
+
+def gate_wrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
+    """Create a synchronous LangGraph tool-call wrapper."""
+    return _wrappers(gate, on_ask, agent_id)[0]
+
+
+def gate_awrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
+    """Create an async LangGraph wrapper; approval hooks may be awaitable."""
+    return _wrappers(gate, on_ask, agent_id)[1]
 
 
 def gated_tool_node(gate, tools, *, on_ask=None, agent_id="langgraph", name="tools"):
     """Create a ToolNode guarded for both sync and async invocations."""
     node_type, _ = _framework()
+    sync_wrapper, async_wrapper = _wrappers(gate, on_ask, agent_id)
     return node_type(
         tools,
         name=name,
-        wrap_tool_call=gate_wrap_tool_call(gate, on_ask=on_ask, agent_id=agent_id),
-        awrap_tool_call=gate_awrap_tool_call(gate, on_ask=on_ask, agent_id=agent_id),
+        wrap_tool_call=sync_wrapper,
+        awrap_tool_call=async_wrapper,
     )

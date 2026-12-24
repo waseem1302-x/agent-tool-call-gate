@@ -4,12 +4,25 @@ All notable changes to agent-tool-call-gate. Every number below is measured
 in this repository, not estimated. See `docs/BENCHMARK_RESULTS.md` and
 `docs/FUZZ_RESULTS.md` for the full records.
 
-## Unreleased
+## 0.3.3 - 2026-12-24
+
+### Security
+
+- Hardened credential, bound-parameter, decoding, taint, SQL and
+  path-key checks, and linearized email scanning paths, with 34 new
+  regression tests. Benchmark unchanged: 0/58 attacks leaked,
+  0/34 benign denied.
 
 ### Fixed
 
 - Return HTTP 400 with a clear error when the FastAPI demo's `/score`
   endpoint receives a reused call ID, instead of an internal server error.
+- Keep relative policy paths anchored to their load-time directory so
+  changing the working directory does not falsely reject human approval.
+- Resume LangGraph human-approval interrupts without evaluating the same
+  pending call twice, including synchronous and asynchronous execution.
+  Retain the original checked arguments and keep duplicate-call,
+  policy-change and budget checks in force.
 - Preserve optional null arguments when their schema accepts null through
   local references, composed schemas such as `allOf`, or boolean schemas.
   Nullability uses the same validator and reference scope as argument

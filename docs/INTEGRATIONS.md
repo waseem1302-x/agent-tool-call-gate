@@ -24,7 +24,8 @@ sets `raise_error = True`: otherwise the callback manager logs and swallows
 exceptions, allowing a blocked tool to run.
 
 Run the deterministic, offline example from the repository root:
-`python integrations/examples/langgraph_gated_tools.py`.
+`python integrations/examples/langgraph_gated_tools.py` or
+`python integrations/examples/langchain_gated_tools.py`.
 
 Framework workers share a serialized audit connection for each Gate through
 these adapters. Create an adapter on the thread that created the Gate, and do
@@ -37,6 +38,17 @@ checked arguments, especially for normalized paths.
 
 ## Limits and contracts (Phase 6 review)
 
+- **Resumable LangGraph approval.** An `on_ask` hook may call LangGraph's
+  `interrupt()` to pause for human input. Resume the same checkpoint thread
+  with `Command(resume=...)`. The same live adapter and Gate retain the
+  pending decision and checked arguments, so replay does not evaluate the
+  call ID twice. `gated_tool_node` shares this state between sync and async
+  invocations. A changed call, another task or thread, and a completed call
+  cannot reuse the saved approval. Policy and budget checks still run when
+  approval resolves. At most 256 interrupted approvals are retained per
+  adapter; older entries are dropped and cannot resume. Recreating the
+  adapter or Gate also loses this in-memory resume state. Interrupts inside
+  tool execution are outside this approval-hook support.
 - **Approval hooks.** A hook must return `False`, `True`, or an
   approver name (a non-empty string). Any other value, however truthy
   (a dict such as `{"approved": False}`, the integer `1`, a non-empty
