@@ -181,7 +181,11 @@ def create_app(
             kwargs["call_id"] = request.call_id
         if request.agent_id is not None:
             kwargs["agent_id"] = request.agent_id
-        return _decision_payload(worker.call(lambda gate: gate.evaluate(**kwargs)))
+        try:
+            decision = worker.call(lambda gate: gate.evaluate(**kwargs))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _decision_payload(decision)
 
     @app.post("/resolve")
     def resolve(request: ResolveRequest) -> dict[str, str]:

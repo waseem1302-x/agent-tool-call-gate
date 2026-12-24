@@ -33,7 +33,8 @@ Endpoints:
 - `GET /health` returns `{"status": "ok"}`.
 - `POST /score` takes `{"tool", "arguments", "call_id"?, "agent_id"?}`
   and returns the verdict, reasons, risk score, redacted arguments,
-  and budget snapshot.
+  and budget snapshot. Reusing a `call_id` returns HTTP 400 with
+  `{"detail": "duplicate call id"}`.
 - `POST /resolve` takes `{"call_id", "approved", "approver"}` and
   resolves a pending `ask`. Unknown or already-resolved calls return 400.
 - `POST /observe` takes `{"call_id", "result"}` and reports an allowed

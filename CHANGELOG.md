@@ -8,6 +8,8 @@ in this repository, not estimated. See `docs/BENCHMARK_RESULTS.md` and
 
 ### Fixed
 
+- Return HTTP 400 with a clear error when the FastAPI demo's `/score`
+  endpoint receives a reused call ID, instead of an internal server error.
 - Preserve optional null arguments when their schema accepts null through
   local references, composed schemas such as `allOf`, or boolean schemas.
   Nullability uses the same validator and reference scope as argument

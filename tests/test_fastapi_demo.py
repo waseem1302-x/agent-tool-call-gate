@@ -217,3 +217,25 @@ def test_resolve_unknown_call_is_rejected(live_server):
 def test_score_validates_input(live_server):
     response = live_server.post("/score", json={"arguments": {}})
     assert response.status_code == 422
+
+
+def test_score_reused_call_id_returns_client_error(live_server):
+    payload = {
+        "tool": "read_file",
+        "arguments": {"path": "/tmp/agentgate-fastapi-demo/notes.txt"},
+        "call_id": "score-duplicate-id",
+    }
+    first = live_server.post("/score", json=payload)
+    assert first.status_code == 200
+    assert first.json()["verdict"] == "allow"
+
+    duplicate = live_server.post("/score", json=payload)
+    assert duplicate.status_code == 400
+    assert duplicate.json() == {"detail": "duplicate call id"}
+
+    # The rejected request does not add a decision or stop the worker.
+    entries = live_server.get("/audit/entries?limit=200").json()["entries"]
+    assert sum(row["call_id"] == "score-duplicate-id" for row in entries) == 1
+    fresh = live_server.post("/score", json={**payload, "call_id": "score-fresh-id"})
+    assert fresh.status_code == 200
+    assert fresh.json()["verdict"] == "allow"
