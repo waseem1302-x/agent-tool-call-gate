@@ -69,7 +69,7 @@ tools:
       properties:
         to:
           type: string
-          pattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+          pattern: '^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$'
         subject:
           type: string
         body:

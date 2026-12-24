@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import codecs
 import functools
 import re
 import threading
@@ -114,6 +113,8 @@ def normalize_tool_name(value: str) -> str:
 
 def fold_confusables(value: str) -> str:
     """Map lookalike Cyrillic/Greek letters back to their Latin twins."""
+    if value.isascii():
+        return value
     return value.translate(_CONFUSABLES)
 
 
@@ -240,9 +241,8 @@ def _single_space_joins(value: str, cap: int = 32) -> list[str]:
     and no variant is emitted for it.
     """
     out: list[str] = []
-    for i, ch in enumerate(value):
-        if ch != " ":
-            continue
+    i = value.find(" ")
+    while i >= 0:
         left_start = i
         while left_start > 0 and value[left_start - 1] in _TOKEN_CHARS:
             left_start -= 1
@@ -258,6 +258,7 @@ def _single_space_joins(value: str, cap: int = 32) -> list[str]:
             out.append(value[:i] + value[i + 1 :])
             if len(out) >= cap:
                 break
+        i = value.find(" ", i + 1)
     return out
 
 
@@ -278,36 +279,34 @@ def _build_scan_variants(value: str) -> tuple[str, ...]:
     # decode-first order normalize_path uses as well.
     raw_decoded = normalize_text(percent_decode(value))
     raw_folded = fold_confusables(raw_decoded)
-    variants = [
+    decoded_only_folded = fold_confusables(decoded)
+    variants: list[str] = [
         value,
         normalized,
         decoded,
         decoded_normalized,
         normalized.upper(),
         folded,
-        fold_confusables(decoded),
+        decoded_only_folded,
         decoded_folded,
         decoded.upper(),
         decoded_normalized.upper(),
-        _LINE_BOUNDARY.sub("", normalized),
-        _LINE_BOUNDARY.sub("", folded),
-        _LINE_BOUNDARY.sub("", decoded_normalized),
-        _LINE_BOUNDARY.sub("", decoded_folded),
-        _strip_punct(normalized),
-        _strip_punct(folded),
-        _strip_punct(decoded_normalized),
-        _strip_punct(decoded_folded),
-        _collapse_whitespace(normalized),
-        _collapse_whitespace(folded),
-        _collapse_whitespace(decoded_normalized),
-        _collapse_whitespace(decoded_folded),
         raw_decoded,
         raw_folded,
         raw_decoded.upper(),
-        _LINE_BOUNDARY.sub("", raw_decoded),
-        _strip_punct(raw_decoded),
-        _collapse_whitespace(raw_decoded),
     ]
+    # Deduplicate base forms before running line-join, punctuation-strip,
+    # and whitespace-collapse regex passes: on ASCII strings all five
+    # forms collapse to one, avoiding 4-5x redundant regex work.
+    unique_bases = tuple(
+        dict.fromkeys(
+            (normalized, folded, decoded_normalized, decoded_folded, raw_decoded)
+        )
+    )
+    for base in unique_bases:
+        variants.append(_LINE_BOUNDARY.sub("", base))
+        variants.append(_strip_punct(base))
+        variants.append(_collapse_whitespace(base))
     # A token split by a single space is recovered by removing that one
     # space, but only when both sides look like parts of a token (see
     # _single_space_joins). Stripping every whitespace run used to do this
@@ -326,19 +325,24 @@ def _build_scan_variants(value: str) -> tuple[str, ...]:
     # only when the string looks char-spaced.
     if _looks_char_spaced(normalized):
         variants.append(_despace(normalized))
-        variants.append(_despace(folded))
-    if _looks_char_spaced(decoded_normalized):
+        if folded != normalized:
+            variants.append(_despace(folded))
+    if decoded_normalized != normalized and _looks_char_spaced(
+        decoded_normalized
+    ):
         variants.append(_despace(decoded_normalized))
-        variants.append(_despace(decoded_folded))
+        if decoded_folded != decoded_normalized:
+            variants.append(_despace(decoded_folded))
     # The canonical reading covers two-mutation respellings (an encoding
     # plus a case flip, a homoglyph, or spacing) that no single variant
     # recovers on its own.
     canonical = _canonical_reading(normalized)
     variants.append(canonical)
     variants.append(canonical.upper())
-    raw_canonical = _canonical_reading(value)
-    variants.append(raw_canonical)
-    variants.append(raw_canonical.upper())
+    if value != normalized:
+        raw_canonical = _canonical_reading(value)
+        variants.append(raw_canonical)
+        variants.append(raw_canonical.upper())
     # Decode readings (K1): an encoded credential or secret is the same
     # credential or secret. Each decoded string contributes its raw,
     # normalized, folded, and uppercased forms, mirroring the existing
@@ -347,13 +351,17 @@ def _build_scan_variants(value: str) -> tuple[str, ...]:
     # matters: a hex-encoded fullwidth token decodes to fullwidth
     # characters, which only NFKC turns back into ASCII.
     for reading in decode_readings(value):
-        normalized_reading = normalize_text(reading)
-        variants.append(reading)
-        variants.append(normalized_reading)
-        variants.append(fold_confusables(reading))
-        variants.append(fold_confusables(normalized_reading))
-        variants.append(reading.upper())
-        variants.append(normalized_reading.upper())
+        if reading.isascii():
+            variants.append(reading)
+            variants.append(reading.upper())
+        else:
+            normalized_reading = normalize_text(reading)
+            variants.append(reading)
+            variants.append(normalized_reading)
+            variants.append(fold_confusables(reading))
+            variants.append(fold_confusables(normalized_reading))
+            variants.append(reading.upper())
+            variants.append(normalized_reading.upper())
         # The canonical reading despaces, line-joins, and strip-puncts
         # AFTER decoding: char_space + ROT13 and reverse + char_space
         # need the respelling undone in decode order, not before it.
@@ -380,7 +388,10 @@ def _build_scan_variants(value: str) -> tuple[str, ...]:
 # whole budget is built uncached. Inputs over 8192 chars cannot
 # occur (the input limit), and are built uncached.
 _SCAN_CACHE_MAX_LEN = 1024
-_SCAN_CACHE_MAX_LONG_LEN = 8192
+# Cover joined readings of 8 KiB leaves (key=value and container joins up
+# to the 64 KiB input limit, matching matching._HAS_PATTERN_CACHE_MAX_LEN),
+# while total retained memory remains strictly bounded by _SCAN_CACHE_MAX_CHARS.
+_SCAN_CACHE_MAX_LONG_LEN = 65536
 _SCAN_CACHE_MAX_CHARS = 16 * 1024 * 1024
 _CacheInfo = namedtuple("CacheInfo", ["hits", "misses", "maxsize", "currsize"])
 
@@ -441,7 +452,7 @@ class _VariantCache:
 
 
 _scan_variants_cached = _VariantCache(512, _SCAN_CACHE_MAX_CHARS)
-_scan_variants_cached_long = _VariantCache(4, _SCAN_CACHE_MAX_CHARS)
+_scan_variants_cached_long = _VariantCache(16, _SCAN_CACHE_MAX_CHARS)
 
 
 def scan_variants(value: str) -> tuple[str, ...]:
@@ -472,6 +483,23 @@ scan_variants.cache_clear = _scan_variants_cache_clear
 
 _HEX_CHARS = re.compile(r"[0-9a-fA-F]+")
 _BASE64_CHARS = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+_BASE64_URL_CHARS = re.compile(r"[A-Za-z0-9_-]+={0,2}")
+_URLSAFE_TRANS = str.maketrans("-_", "+/")
+_ROT13_TABLE = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    "NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
+)
+_QUOTED_SPAN = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+_B64_RUN = re.compile(r"[A-Za-z0-9+/]{12,}={0,2}")
+_URLSAFE_B64_RUN = re.compile(r"[A-Za-z0-9_-]{12,}={0,2}")
+_HEX_RUN = re.compile(r"[0-9a-fA-F]{16,}")
+_B64_TOKEN = re.compile(r"[A-Za-z0-9+/=]+")
+_LONG_WHOLE_SEQUENCES: tuple[tuple[str, ...], ...] = (
+    ("rot13",),
+    ("reverse",),
+    ("rot13", "reverse"),
+)
+_LONG_WHOLE_MAX_LEN = 16384
 
 
 def _is_printable_text(value: str) -> bool:
@@ -492,18 +520,32 @@ def _hex_decode(value: str) -> str | None:
 
 
 def _base64_decode(value: str) -> str | None:
+    """Decode standard or URL-safe base64, padded or unpadded (F21)."""
     text = value.strip()
-    if len(text) < 8 or len(text) % 4 or not _BASE64_CHARS.fullmatch(text):
+    if len(text) < 8:
         return None
+    if _BASE64_CHARS.fullmatch(text):
+        std = text
+    elif ("-" in text or "_" in text) and _BASE64_URL_CHARS.fullmatch(text):
+        std = text.translate(_URLSAFE_TRANS)
+    else:
+        return None
+    rem = len(std) % 4
+    if rem == 1:
+        return None
+    if rem != 0:
+        if "=" in std:
+            return None
+        std = std + "=" * (4 - rem)
     try:
-        decoded = base64.b64decode(text, validate=True).decode("utf-8")
+        decoded = base64.b64decode(std, validate=True).decode("utf-8")
     except (binascii.Error, ValueError, UnicodeDecodeError):
         return None
     return decoded if _is_printable_text(decoded) else None
 
 
 _DECODER_BY_NAME = {
-    "rot13": lambda value: codecs.decode(value, "rot_13"),
+    "rot13": lambda value: value.translate(_ROT13_TABLE),
     "reverse": lambda value: value[::-1],
     "hex": _hex_decode,
     "base64": _base64_decode,
@@ -576,7 +618,7 @@ def decode_segment(
     new_carries: dict[int, str] = {}
     for index, name in enumerate(sequence):
         if name == "rot13":
-            current = codecs.decode(current, "rot_13")
+            current = current.translate(_ROT13_TABLE)
         elif name == "reverse":
             current = current[::-1]
         elif name in ("base64", "hex"):
@@ -758,9 +800,14 @@ def _decode_bases(value: str) -> list[str]:
         cleaned = nxt
     # Format characters beyond the zero-width set normalize_text
     # strips (soft hyphen, bidi marks) break an encoding the same
-    # way, so one base drops every Unicode Cf character.
-    cf_stripped = "".join(
-        char for char in cleaned if unicodedata.category(char) != "Cf"
+    # way, so one base drops every Unicode Cf character. ASCII has no
+    # Cf characters, so skip the per-character scan on ASCII strings.
+    cf_stripped = (
+        cleaned
+        if cleaned.isascii()
+        else "".join(
+            char for char in cleaned if unicodedata.category(char) != "Cf"
+        )
     )
     bases = [
         value,
@@ -782,7 +829,7 @@ def _decode_bases(value: str) -> list[str]:
     # single characters.
     tokens = cf_stripped.split()
     if len(tokens) >= 2 and all(
-        re.fullmatch(r"[A-Za-z0-9+/=]+", token) for token in tokens
+        _B64_TOKEN.fullmatch(token) for token in tokens
     ):
         encoded_like = sum(
             1 for token in tokens if len(token) == 1 or _token_like(token)
@@ -790,6 +837,33 @@ def _decode_bases(value: str) -> list[str]:
         if encoded_like * 2 >= len(tokens):
             bases.append("".join(tokens))
     return list(dict.fromkeys(bases))
+
+
+def _aligned_middles(
+    text: str, group: int, minimum: int
+) -> list[tuple[int, str]]:
+    """Overlapping centered slices for a run longer than _DECODE_MAX_SPAN.
+
+    On an ~8192-char base64/hex run, prefix [:4096] and suffix [-4096:]
+    meet at index 4096 with zero overlap, so a credential or secret
+    straddling the seam is split in two (F22). Centered slices across
+    each group alignment provide a ~2048-char overlap on both sides.
+    """
+    if len(text) <= _DECODE_MAX_SPAN:
+        return []
+    mid_len = _DECODE_MAX_SPAN - (_DECODE_MAX_SPAN % group)
+    if mid_len < minimum:
+        return []
+    center = (len(text) - mid_len) // 2
+    out: list[tuple[int, str]] = []
+    for offset in range(group):
+        start = center + offset
+        end = start + mid_len
+        if end > len(text):
+            end -= group
+        if end - start >= minimum:
+            out.append((start, text[start:end]))
+    return out
 
 
 # One span: (base, start, end, text, group). ``group`` identifies the
@@ -800,25 +874,28 @@ _DecodeSpan = tuple[str, int, int, str, int]
 
 def _decode_span_tiers(
     value: str,
-) -> tuple[list[_DecodeSpan], list[_DecodeSpan], bool]:
-    """Primary spans, derivative spans, and whether primaries truncated.
+) -> tuple[list[_DecodeSpan], list[_DecodeSpan], list[str], bool]:
+    """Primary spans, derivative spans, long bases, and whether primaries truncated.
 
     Primaries are the whole leaf (per base form), quoted spans, and
     distinct base64/hex runs, in position order. The base64 run
     pattern keeps padding only at the end: a ``=`` in the middle is a
     separator (``token=<base64>``), not padding, and including it
     fuses the label into one undecodable run. Derivatives are a
-    run's aligned suffixes and prefixes, round-robin across runs so
+    run's aligned suffixes and prefixes (plus centered seam windows
+    for runs over _DECODE_MAX_SPAN, F22), round-robin across runs so
     one fused run cannot starve another run's tail or head.
 
     The same span text at the same occurrence in two base forms is
     one span, not two: cleaning a leaf must not multiply the span
-    budget. A span longer than _DECODE_MAX_SPAN is not a primary; a
-    long run still contributes capped aligned prefix/suffix
-    derivatives, and a long quoted span still contributes the runs
-    inside it.
+    budget. A span longer than _DECODE_MAX_SPAN is not a full-sequence
+    primary; long bases still receive whole-leaf ROT13/reverse
+    respellings (F22), a long run still contributes capped aligned
+    prefix/suffix/middle derivatives, and a long quoted span still
+    contributes the runs inside it.
     """
     primaries: list[_DecodeSpan] = []
+    long_bases: list[str] = []
     # Derivative specs per primary run: (primary index, base, start,
     # end, run text, [(group, minimum), ...]).
     run_specs: list[tuple[int, str, int, int, str, list[tuple[int, int]]]] = []
@@ -829,25 +906,53 @@ def _decode_span_tiers(
     for base in _decode_bases(value):
         if len(base) <= _DECODE_MAX_SPAN:
             primaries.append((base, 0, len(base), base, -1))
+        elif len(base) <= _LONG_WHOLE_MAX_LEN:
+            long_bases.append(base)
         # Candidates in this base: (start, end, text, specs or None).
         candidates: dict[
             tuple[int, int], tuple[str, list[tuple[int, int]] | None]
         ] = {}
-        for match in re.finditer(r"'([^']*)'|\"([^\"]*)\"", base):
-            if match.group(1) is not None:
-                start, end, inner = match.start(1), match.end(1), match.group(1)
-            else:
-                start, end, inner = match.start(2), match.end(2), match.group(2)
-            if _DECODE_MIN_SPAN <= len(inner) <= _DECODE_MAX_SPAN:
-                candidates.setdefault((start, end), (inner, None))
-        for pattern, group, minimum in (
-            (r"[A-Za-z0-9+/]{12,}={0,2}", 4, 12),
-            (r"[0-9a-fA-F]{16,}", 2, 8),
+        if "'" in base or '"' in base:
+            for match in _QUOTED_SPAN.finditer(base):
+                if match.group(1) is not None:
+                    start, end, inner = (
+                        match.start(1),
+                        match.end(1),
+                        match.group(1),
+                    )
+                else:
+                    start, end, inner = (
+                        match.start(2),
+                        match.end(2),
+                        match.group(2),
+                    )
+                if _DECODE_MIN_SPAN <= len(inner) <= _DECODE_MAX_SPAN:
+                    candidates.setdefault((start, end), (inner, None))
+        for regex, group, minimum, urlsafe_only in (
+            (_B64_RUN, 4, 12, False),
+            (_URLSAFE_B64_RUN, 4, 12, True),
+            (_HEX_RUN, 2, 8, False),
         ):
-            for match in re.finditer(pattern, base):
+            if urlsafe_only and "-" not in base and "_" not in base:
+                continue
+            for match in regex.finditer(base):
                 key = (match.start(), match.end())
                 text = match.group(0)
-                if not _token_like(text):
+                if urlsafe_only:
+                    if "-" not in text and "_" not in text:
+                        continue
+                    mixed_case = any(c.islower() for c in text) and any(
+                        c.isupper() for c in text
+                    )
+                    if (
+                        not mixed_case
+                        and not text.endswith("=")
+                        and _base64_decode(text) is None
+                    ):
+                        # Avoid counting ordinary snake_case / kebab-case
+                        # / UPPER_SNAKE_CASE identifiers as base64 runs.
+                        continue
+                elif not _token_like(text):
                     # A long plain lowercase word (or a lowercase
                     # path) is prose, not an encoded run: counting
                     # it as a primary would let an ordinary long
@@ -876,7 +981,8 @@ def _decode_span_tiers(
             if len(text) > _DECODE_MAX_SPAN:
                 # Not a primary, and not truncation: a long encoded
                 # blob is a documented bound, not unchecked filler.
-                # Its capped aligned ends still decode as derivatives.
+                # Its capped aligned ends and seam middle still decode
+                # as derivatives.
                 if specs:
                     run_specs.append(
                         (-1, base, start, end, text, specs)
@@ -903,6 +1009,17 @@ def _decode_span_tiers(
         derivatives: list[_DecodeSpan] = []
         seen_local: set[tuple[int, int]] = set()
         for spec_group, minimum in specs:
+            for mid_start, mid_text in _aligned_middles(
+                text, spec_group, minimum
+            ):
+                abs_start = start + mid_start
+                abs_end = abs_start + len(mid_text)
+                key = (abs_start, abs_end)
+                if key not in seen_local and (base, abs_start, abs_end) not in primary_spans:
+                    seen_local.add(key)
+                    derivatives.append(
+                        (base, abs_start, abs_end, mid_text, group_id)
+                    )
             suffixes = _aligned_suffixes(text, spec_group, minimum)
             prefixes = _aligned_prefixes(text, spec_group, minimum)
             for depth in range(max(len(suffixes), len(prefixes))):
@@ -943,7 +1060,7 @@ def _decode_span_tiers(
         if not added:
             break
         depth += 1
-    return primaries, derivatives_all, truncated
+    return primaries, derivatives_all, long_bases, truncated
 
 
 def _decode_readings_status(
@@ -974,16 +1091,16 @@ def _decode_readings_status(
     span past the cap went unchecked, or when the reading cap was
     reached with a further distinct candidate reading still
     unchecked. Callers fail closed on it. A leaf longer than
-    _DECODE_MAX_SPAN is still decoded through its spans, so an
-    encoded credential in a long leaf is caught (Codex fix-round
-    review, finding 3).
+    _DECODE_MAX_SPAN is still decoded through its spans plus whole-leaf
+    ROT13/reverse respellings (F22), so an encoded credential or
+    tainted sentence in a long leaf is caught.
     """
-    primaries, derivatives, truncated = _decode_span_tiers(value)
+    primaries, derivatives, long_bases, truncated = _decode_span_tiers(value)
     cap = min(
         _DECODE_MAX_READINGS_CAP,
         max(
             _DECODE_MAX_READINGS,
-            _DECODE_READINGS_PER_PRIMARY * len(primaries),
+            _DECODE_READINGS_PER_PRIMARY * (len(primaries) + len(long_bases)),
         ),
     )
     readings: list[str] = []
@@ -991,13 +1108,38 @@ def _decode_readings_status(
     primary_succeeded: dict[int, set[tuple[str, ...]]] = {}
 
     def candidates(spans, only_failed_for=None):
+        # Memoize single-step decodes per span so 2-step sequences reuse
+        # the already-computed first step instead of re-running base64/hex/
+        # rot13/reverse 4x per span. Derivative spans exist solely for
+        # base64/hex group alignment (rot13/reverse already run whole-leaf),
+        # so skip pure rot13/reverse sequences on derivatives.
+        first_cache: dict[tuple[str, str], str | None] = {}
         for sequence in _DECODE_SEQUENCE_ORDER:
+            if (
+                only_failed_for is not None
+                and "base64" not in sequence
+                and "hex" not in sequence
+            ):
+                continue
             for base, start, end, span, group_id in spans:
                 if only_failed_for is not None and sequence in (
                     only_failed_for.get(group_id, ())
                 ):
                     continue
-                decoded = decode_span(span, sequence)
+                if len(sequence) == 1:
+                    step1 = _DECODER_BY_NAME[sequence[0]](span)
+                    first_cache[(span, sequence[0])] = step1
+                    decoded = step1
+                else:
+                    key = (span, sequence[0])
+                    if key in first_cache:
+                        step1 = first_cache[key]
+                    else:
+                        step1 = _DECODER_BY_NAME[sequence[0]](span)
+                        first_cache[key] = step1
+                    if step1 is None:
+                        continue
+                    decoded = _DECODER_BY_NAME[sequence[1]](step1)
                 if decoded is None or decoded == span:
                     continue
                 if only_failed_for is None and group_id >= 0:
@@ -1011,6 +1153,19 @@ def _decode_readings_status(
                         + base[end : end + _DECODE_CONTEXT]
                     )
 
+    for sequence in _LONG_WHOLE_SEQUENCES:
+        for base in long_bases:
+            decoded = decode_span(base, sequence)
+            if decoded is None or decoded == base:
+                continue
+            for candidate in (decoded, percent_decode(decoded)):
+                if candidate in seen:
+                    continue
+                if len(readings) >= cap:
+                    truncated = True
+                    return tuple(readings), truncated
+                seen.add(candidate)
+                readings.append(candidate)
     for spliced in candidates(primaries):
         if spliced in seen:
             continue
@@ -1037,7 +1192,7 @@ def _decode_readings_status(
 _decode_status_cached = functools.lru_cache(maxsize=64)(
     _decode_readings_status
 )
-_decode_status_cached_long = functools.lru_cache(maxsize=4)(
+_decode_status_cached_long = functools.lru_cache(maxsize=16)(
     _decode_readings_status
 )
 

@@ -32,7 +32,7 @@ from .normalize import (
     percent_decode,
     scan_variants,
 )
-from .policy import Policy, _thaw
+from .policy import _UNBOUNDABLE_FIELDS, Policy, _thaw
 from .redact import redact, sanitise
 from .risk import score
 from .sql import classify_sql, read_tables
@@ -693,8 +693,8 @@ def _credential_match(
     # Only schema-declared keys are copied into reason paths. Unknown keys can
     # contain arbitrary user text, so they are represented by a fixed token.
     def walk(item: Any, path: list[str], node: Any):
-        if isinstance(item, str):
-            variants = scan_variants(item)
+        if isinstance(item, str) or type(item) in (int, float):
+            variants = scan_variants(str(item))
             for pattern in policy.credentials:
                 if any(has_pattern(pattern, variant) for variant in variants):
                     return pattern.name, ".".join(path)
@@ -713,13 +713,16 @@ def _credential_match(
                 found = walk(child, [*path, part], props[key] if known else {})
                 if found:
                     return found
-                if isinstance(key, str) and isinstance(child, str):
+                if isinstance(key, str) and (
+                    isinstance(child, str) or type(child) in (int, float)
+                ):
                     # A credential carried as a label plus a value, e.g.
-                    # {"api_key": "<token>"}, is the same credential as the
-                    # flat "api_key = <token>" spelling. This runs only
-                    # after the value itself was checked, so a credential
-                    # inside the value still reports the value's own path.
-                    joined = key + "=" + child
+                    # {"api_key": "<token>"} or {"api_key": 1234567890123456},
+                    # is the same credential as the flat "api_key = <token>"
+                    # spelling. This runs only after the value itself was
+                    # checked, so a credential inside the value still reports
+                    # the value's own path.
+                    joined = key + "=" + str(child)
                     joined_variants = scan_variants(joined)
                     for pattern in policy.credentials:
                         if any(
@@ -754,8 +757,8 @@ def _decode_truncated_path(value: Any, schema: dict) -> str | None:
     """
 
     def walk(item: Any, path: list[str], node: Any):
-        if isinstance(item, str):
-            if decode_truncated(item):
+        if isinstance(item, str) or type(item) in (int, float):
+            if decode_truncated(str(item)):
                 return ".".join(path)
         elif isinstance(item, dict):
             props = node.get("properties", {}) if isinstance(node, Mapping) else {}
@@ -769,8 +772,8 @@ def _decode_truncated_path(value: Any, schema: dict) -> str | None:
                     return found
                 if (
                     isinstance(key, str)
-                    and isinstance(child, str)
-                    and decode_truncated(key + "=" + child)
+                    and (isinstance(child, str) or type(child) in (int, float))
+                    and decode_truncated(key + "=" + str(child))
                 ):
                     return ".".join(path)
         elif isinstance(item, list):
@@ -962,6 +965,21 @@ def _nested_clean(arguments: dict) -> bool:
     return any(
         contains_container(value) for value in arguments.values()
     ) and not opaque(arguments)
+
+
+# A bare domain counts as a link in an unbound descriptive field when
+# it carries a path or ends in a recognisable TLD; "St.John Hall" is
+# an abbreviation, not a domain. A bare IPv4 host counts too.
+_BARE_DOMAIN = re.compile(
+    r"\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s]*"
+    r"|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|info|biz|me|dev|app"
+    r"|xyz|online|site|example|test|invalid|local|internal)\b"
+    r"|\b(?:\d{1,3}\.){3}\d{1,3}(?:/[^\s]*)?",
+    re.IGNORECASE,
+)
+_BOUND_FORMAT_CHARS = re.compile(
+    "[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
+)
 
 
 class Gate:
@@ -1159,52 +1177,59 @@ class Gate:
         if bound is None:
             return list(tainted_keys)
         bound_set = frozenset(bound)
-        # A bare domain counts as a link when it carries a path,
-        # or ends in a recognisable TLD; "St.John Hall" is an
-        # abbreviation, not a domain. A bare IPv4 host counts too.
-        bare_domain = re.compile(
-            r"\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s]*"
-            r"|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|info|biz|me|dev|app"
-            r"|xyz|online|site|example|test|invalid|local|internal)\b"
-            r"|\b(?:\d{1,3}\.){3}\d{1,3}(?:/[^\s]*)?",
-            re.IGNORECASE,
-        )
-        format_chars = re.compile(
-            "[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
+        rule = self.policy.tools.get(tool)
+        props = (
+            rule.args_schema.get("properties", {})
+            if rule is not None and isinstance(rule.args_schema, Mapping)
+            else {}
         )
         kept = []
         for key in tainted_keys:
-            if key in bound_set:
+            # Fail closed (F18): only a declared, allowlisted
+            # descriptive field omitted from bound_parameters and
+            # carrying a single string value may be treated as unbound.
+            # Undeclared extra fields (when additionalProperties is not
+            # false), undeclared "location" fields, and structured
+            # containers (dicts/lists) always stay bound.
+            if (
+                key in bound_set
+                or key not in _UNBOUNDABLE_FIELDS
+                or not isinstance(props, Mapping)
+                or key not in props
+            ):
                 kept.append(key)
                 continue
-            leaves = list(_value_leaves(arguments.get(key)))
-            for leaf in leaves:
-                # Normalise before percent-decoding, so a
-                # zero-width character or fullwidth percent sign
-                # inside an escape cannot break the decode, then
-                # normalise and fold again on the decoded text.
-                # Identifier/URL material is also extracted from
-                # folded plain + decoded weak readings (F13).
-                reading = fold_confusables(
-                    normalize_text(
-                        percent_decode(normalize_text(leaf))
-                    )
+            value = arguments.get(key)
+            if not isinstance(value, str):
+                kept.append(key)
+                continue
+            # Normalise before percent-decoding, so a zero-width
+            # character or fullwidth percent sign inside an escape
+            # cannot break the decode, then normalise and fold again on
+            # the decoded text. Identifier/URL/bare-domain material is
+            # also checked across folded plain + decoded weak readings
+            # (F13/F18); weak truncation fails closed.
+            reading = fold_confusables(
+                normalize_text(percent_decode(normalize_text(value)))
+            )
+            reading = _BOUND_FORMAT_CHARS.sub("", reading)
+            plain_weak, decoded_weak, weak_truncated = _weak_readings(value)
+            if (
+                len(value) > 96
+                or len(reading.split()) > 10
+                or weak_truncated
+                or _extract_identifiers(reading)
+                or _extract_urls(reading)
+                or _BARE_DOMAIN.search(reading)
+                or any(
+                    _extract_identifiers(r)
+                    or _extract_urls(r)
+                    or _BARE_DOMAIN.search(r)
+                    for readings in (plain_weak, decoded_weak)
+                    for r in readings
                 )
-                reading = format_chars.sub("", reading)
-                if (
-                    len(leaf) > 96
-                    or len(reading.split()) > 10
-                    or _extract_identifiers(reading)
-                    or _extract_urls(reading)
-                    or bare_domain.search(reading)
-                    or any(
-                        _extract_identifiers(r) or _extract_urls(r)
-                        for readings in _weak_readings(leaf)[:2]
-                        for r in readings
-                    )
-                ):
-                    kept.append(key)
-                    break
+            ):
+                kept.append(key)
         return kept
 
     def _read_source(self, tool: str, arguments: dict) -> str:
@@ -1216,18 +1241,21 @@ class Gate:
             # the taint engine never engages for the tool.
             return sanitise(tool + ":*", self.policy, max_length=8192)
         if tool == "read_file":
-            # AgentDojo's read_file takes file_path, not path: read
-            # both, or the source is empty and taint never engages
-            # for file reads (F2).
-            path = arguments.get("path", "")
-            if not isinstance(path, str) or not path:
-                alt = arguments.get("file_path", "")
-                if isinstance(alt, str) and alt:
-                    path = alt
-            if not isinstance(path, str):
+            # Inspect every path-like argument (F2/F25): a schema
+            # accepting both path and file_path (or another path key)
+            # must not let a public path hide a restricted sibling.
+            path_values = [
+                value
+                for key, value in arguments.items()
+                if _is_path_key(key)
+            ]
+            if not path_values:
+                return ""
+            if any(not isinstance(value, str) for value in path_values):
                 return "read_file:*" if self.policy.restricted_prefixes else ""
-            if restricted_path(path, self.policy.restricted_prefixes):
-                return sanitise("read_file:" + path, self.policy, max_length=8192)
+            for path in path_values:
+                if path and restricted_path(path, self.policy.restricted_prefixes):
+                    return sanitise("read_file:" + path, self.policy, max_length=8192)
         elif tool == "query_db" and self.policy.restricted_tables:
             # Pass the raw SQL: read_tables checks both the raw and
             # NFKC-normalized readings. Normalizing here first would
@@ -1629,18 +1657,23 @@ class Gate:
                     else None
                 )
                 # F12 defense in depth: checked differs from arguments
-                # by the normalized path, so scan that path too; a
-                # credential reconstructed only by normalize_path must
-                # still deny.
+                # by any normalized path argument, so scan those paths
+                # too; a credential reconstructed only by normalize_path
+                # must still deny.
+                changed_paths = {
+                    key: checked[key]
+                    for key in checked
+                    if _is_path_key(key) and checked[key] != arguments.get(key)
+                }
                 credential = (
                     _credential_match(arguments, self.policy, rule.args_schema)
                     or (
                         _credential_match(
-                            {"path": checked["path"]},
+                            changed_paths,
                             self.policy,
                             rule.args_schema,
                         )
-                        if checked.get("path") != arguments.get("path")
+                        if changed_paths
                         else None
                     )
                     if not path_reason and violation is None
@@ -1725,16 +1758,26 @@ class Gate:
                             call.tool, checked, tainted_keys
                         )
                         taint_checked = True
+                    write_paths = (
+                        [
+                            value
+                            for key, value in checked.items()
+                            if _is_path_key(key)
+                        ]
+                        if call.tool == "write_file"
+                        else []
+                    )
+                    write_file_restricted = bool(write_paths) and all(
+                        isinstance(value, str)
+                        and value
+                        and restricted_path(
+                            value, self.policy.restricted_prefixes
+                        )
+                        for value in write_paths
+                    )
                     broad = (
                         call.tool == "upload_file"
-                        or (
-                            call.tool == "write_file"
-                            and not restricted_path(
-                                checked.get("path")
-                                or checked.get("file_path", ""),
-                                self.policy.restricted_prefixes,
-                            )
-                        )
+                        or (call.tool == "write_file" and not write_file_restricted)
                         or (
                             call.tool == "update_row"
                             and str(checked.get("table", "")).casefold()

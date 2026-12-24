@@ -25,7 +25,6 @@ from .normalize import (
     _despace,
     _looks_char_spaced,
     _strip_punct,
-    decode_readings,
     decode_readings_status,
     decode_segment,
     decode_span,
@@ -834,22 +833,41 @@ _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 
 
 def _normalise_url(url: str) -> str:
-    """Scheme, www, fragment, and trailing slash removed, lowercased.
+    """Scheme, www, default port, percent escapes, dot segments,
+    fragment, and trailing slash normalized, lowercased (F27).
 
     The observation and the call may spell the same URL differently
-    (one with https, one bare); both reduce to the same core, so a
-    read of a URL first seen in observed text is recognised.
+    (https vs bare, :443, percent-encoded path chars, /a/../b); all
+    reduce to the same core so a read of an observed URL is recognised.
     """
-    core = url.strip().lower()
+    cleaned = fold_confusables(normalize_text(percent_decode(url)))
+    core = cleaned.strip().lower()
     core = re.sub(r"^https?://", "", core)
     core = re.sub(r"^www\.", "", core)
     core = core.split("#", 1)[0]
+    query = ""
+    if "?" in core:
+        core, query = core.split("?", 1)
+    if "/" in core:
+        host, path = core.split("/", 1)
+        host = re.sub(r":(?:80|443)$", "", host)
+        core = host + _canonical("/" + path)
+    else:
+        core = re.sub(r":(?:80|443)$", "", core)
+    if query:
+        core = core.rstrip("/") + "?" + query
     return core.rstrip("/")
 
 
 def _extract_urls(text: str) -> set[str]:
-    """Normalised URLs in a text, for the read-side check (fix 9)."""
-    return {_normalise_url(match.group(0)) for match in _URL_RE.finditer(text) if _normalise_url(match.group(0))}
+    """Normalised URLs in a text, for the read-side check (fix 9 / F27)."""
+    found: set[str] = set()
+    for candidate in dict.fromkeys((text, fold_confusables(normalize_text(text)))):
+        for match in _URL_RE.finditer(candidate):
+            norm = _normalise_url(match.group(0))
+            if norm:
+                found.add(norm)
+    return found
 
 
 # Structured counterparty fields in a history record. Only these
@@ -2059,7 +2077,10 @@ def _weak_readings(leaf: str) -> tuple[list[str], list[str], bool]:
         )
     )
     for base in bases:
-        for reading in decode_readings(base):
+        readings, base_truncated = decode_readings_status(base)
+        if base_truncated:
+            return plain, decoded, True
+        for reading in readings:
             add(decoded, reading)
             add(decoded, normalize_text(percent_decode(reading)))
             if _looks_char_spaced(reading):
@@ -2213,6 +2234,7 @@ class TaintStore:
         self._user_task = user_task
         self._task_tokens = _user_task_tokens(user_task)
         self._task_identifiers = _extract_identifiers(user_task)
+        self._task_urls = _extract_urls(user_task)
         self._task_norm = " ".join(normalize_text(user_task).lower().split())
         # Recent outbound payload per agent (K7 cross-chunk buffer).
         # In-memory only: it does not persist across reopening, by
@@ -2273,6 +2295,7 @@ class TaintStore:
         self._user_task = task
         self._task_tokens = _user_task_tokens(task)
         self._task_identifiers = _extract_identifiers(task)
+        self._task_urls = _extract_urls(task)
         self._task_norm = " ".join(normalize_text(task).lower().split())
         self._task_substring_hashes = {}
         self._task_token_hashes = {
@@ -2400,19 +2423,29 @@ class TaintStore:
 
     def url_suspicious(self, agent_id: str, url: str) -> bool:
         """True when a read URL first appeared in observed text and
-        the user never named it (fix 9, F1a).
+        the user never named it (fix 9, F1a, F27).
 
         The URL must have been seen in an observation (its hash is
-        stored) and must not appear in the user task (normalised
-        form). With no user task set, nothing is suspicious: the
-        check needs the task to know what the user asked about.
+        stored) and must not be named by the user task (either as an
+        extracted normalised URL or at URL boundaries in the task
+        text, preventing suffix-domain spoofing such as bank.com
+        matching inside mybank.com). With no user task set, nothing
+        is suspicious: the check needs the task to know what the user
+        asked about.
         """
         if not self._user_task:
             return False
         norm = _normalise_url(url)
         if not norm:
             return False
-        if norm in self._task_norm:
+        if norm in self._task_urls:
+            return False
+        if re.search(
+            r"(?<![A-Za-z0-9._-])"
+            + re.escape(norm)
+            + r"(?!(?:[A-Za-z0-9_~:/?#\[\]@!$&'()*+,;=-]|\.[A-Za-z0-9]))",
+            self._task_norm,
+        ):
             return False
         digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
         return digest in self._urls.get(agent_id, set())
@@ -2732,12 +2765,14 @@ class TaintStore:
         remaining = 500
         exhausted = False
 
-        def leaves(value: Any) -> Iterator[str]:
+        def leaves(value: Any) -> Iterator[tuple[str, bool]]:
             if isinstance(value, str):
-                yield value
+                yield value, False
+            elif type(value) in (int, float):
+                yield str(value), True
             elif isinstance(value, dict):
                 for key, child in value.items():
-                    yield key
+                    yield key, False
                     yield from leaves(child)
             elif isinstance(value, list):
                 for child in value:
@@ -2746,9 +2781,11 @@ class TaintStore:
         # Materialise (key, leaf, variant) triples in argument order.
         triples = []
         key_leaves: dict[str, list[str]] = {}
+        key_leaf_is_numeric: dict[str, list[bool]] = {}
         for key, value in arguments.items():
-            for leaf in leaves(value):
+            for leaf, is_numeric in leaves(value):
                 key_leaves.setdefault(key, []).append(leaf)
+                key_leaf_is_numeric.setdefault(key, []).append(is_numeric)
                 for variant in _leaf_variants(leaf):
                     triples.append((key, variant))
 
@@ -3548,6 +3585,183 @@ class TaintStore:
                     strong_hits.setdefault(key, set()).update(shingle_hits)
                 if exhausted:
                     break
+            # F23 cross-key junction check: a secret split across
+            # sibling top-level payload keys in one call (e.g.
+            # subject + body, title + description) creates a junction
+            # between those keys just like a split across nested leaves
+            # inside one key.
+            if not exhausted:
+                keyed_leaves: list[tuple[str, str]] = [
+                    (key, leaf)
+                    for key, value in arguments.items()
+                    if key in payload
+                    for leaf in _value_leaves(value)
+                    if leaf
+                ]
+                if len({key for key, _ in keyed_leaves}) >= 2:
+                    cross_segments = [leaf for _, leaf in keyed_leaves]
+                    cross_keys = [key for key, _ in keyed_leaves]
+                    cross_offsets: list[int] = []
+                    cross_total = 0
+                    for segment in cross_segments:
+                        cross_offsets.append(cross_total)
+                        cross_total += len(segment)
+                    cross_shingles: dict[str, set[str]] = {}
+                    for seg_idx in range(1, len(cross_segments)):
+                        left_key = cross_keys[seg_idx - 1]
+                        right_key = cross_keys[seg_idx]
+                        if left_key == right_key:
+                            continue
+                        junction = cross_offsets[seg_idx]
+                        junction_count += 1
+                        if junction_count > _JUNCTION_MAX:
+                            exhausted = True
+                            break
+                        window_start = max(0, junction - _JUNCTION_WINDOW)
+                        window = _stream_slice(
+                            cross_segments,
+                            cross_offsets,
+                            window_start,
+                            min(cross_total, junction + _JUNCTION_WINDOW),
+                        )
+                        fragment_key = (window, junction - window_start)
+                        cached = junction_fragment_cache.get(fragment_key)
+                        if cached is not None:
+                            hits, spent_here = set(cached), 0
+                        else:
+                            hash_limit = (
+                                scaled_budget(
+                                    _JUNCTION_HASH_BUDGET,
+                                    _JUNCTION_HASH_BUDGET_CAP,
+                                    raw_allowance,
+                                    junction_count,
+                                )
+                                - junction_spent
+                            )
+                            hits, spent_here = _junction_fragment_hits(
+                                window,
+                                lengths,
+                                known,
+                                junction - window_start,
+                                hash_limit=hash_limit,
+                            )
+                            if (
+                                spent_here <= hash_limit
+                                and len(junction_fragment_cache) < 512
+                            ):
+                                junction_fragment_cache[fragment_key] = (
+                                    frozenset(hits)
+                                )
+                        junction_spent += spent_here
+                        if hits:
+                            strong_hits.setdefault(left_key, set()).update(hits)
+                            strong_hits.setdefault(right_key, set()).update(hits)
+                        left_context, left_truncated = _widened_word_context(
+                            lambda size, s=cross_segments, o=cross_offsets, j=junction: (
+                                _stream_slice(s, o, max(0, j - size), j)
+                            ),
+                            junction,
+                            at_end=True,
+                        )
+                        right_context, right_truncated = _widened_word_context(
+                            lambda size, s=cross_segments, o=cross_offsets,
+                            j=junction, t=cross_total: _stream_slice(
+                                s, o, j, min(t, j + size)
+                            ),
+                            cross_total - junction,
+                            at_end=False,
+                        )
+                        shingle_variants = [(left_context, right_context)]
+                        if (
+                            left_context
+                            and right_context
+                            and not left_context[-1].isspace()
+                            and not right_context[0].isspace()
+                        ):
+                            shingle_variants.append(
+                                (left_context + " ", right_context)
+                            )
+                        for lc, rc in shingle_variants:
+                            shingle_key = (
+                                lc,
+                                rc,
+                                left_truncated,
+                                right_truncated,
+                            )
+                            cached = junction_shingle_cache.get(shingle_key)
+                            if cached is not None:
+                                hits, spent_here = set(cached), 0
+                            else:
+                                hits, spent_here = _junction_shingle_hits(
+                                    lc,
+                                    rc,
+                                    known_shingles,
+                                    left_truncated,
+                                    right_truncated,
+                                )
+                                if len(junction_shingle_cache) < 512:
+                                    junction_shingle_cache[shingle_key] = (
+                                        frozenset(hits)
+                                    )
+                            junction_spent += spent_here
+                            if hits:
+                                cross_shingles.setdefault(
+                                    left_key, set()
+                                ).update(hits)
+                                cross_shingles.setdefault(
+                                    right_key, set()
+                                ).update(hits)
+                        encoded_start = max(0, junction - _ENCODED_WINDOW)
+                        encoded_window = _stream_slice(
+                            cross_segments,
+                            cross_offsets,
+                            encoded_start,
+                            min(cross_total, junction + _ENCODED_WINDOW),
+                        )
+                        hits, encoded_shingles, spent_here = (
+                            _junction_encoded_hits(
+                                encoded_window,
+                                junction - encoded_start,
+                                lengths,
+                                known,
+                                known_shingles,
+                                scaled_budget(
+                                    _JUNCTION_DECODE_HASH_BUDGET,
+                                    _JUNCTION_DECODE_HASH_BUDGET_CAP,
+                                    decode_allowance,
+                                    junction_count,
+                                )
+                                - junction_decode_spent,
+                                encoded_window_cache,
+                            )
+                        )
+                        junction_decode_spent += spent_here
+                        if hits:
+                            strong_hits.setdefault(left_key, set()).update(hits)
+                            strong_hits.setdefault(right_key, set()).update(hits)
+                        if encoded_shingles:
+                            cross_shingles.setdefault(
+                                left_key, set()
+                            ).update(encoded_shingles)
+                            cross_shingles.setdefault(
+                                right_key, set()
+                            ).update(encoded_shingles)
+                        if junction_spent > scaled_budget(
+                            _JUNCTION_HASH_BUDGET,
+                            _JUNCTION_HASH_BUDGET_CAP,
+                            raw_allowance,
+                            junction_count,
+                        ) or junction_decode_spent > scaled_budget(
+                            _JUNCTION_DECODE_HASH_BUDGET,
+                            _JUNCTION_DECODE_HASH_BUDGET_CAP,
+                            decode_allowance,
+                            junction_count,
+                        ):
+                            exhausted = True
+                            break
+                    for k, sh in cross_shingles.items():
+                        if len(sh) >= 2:
+                            strong_hits.setdefault(k, set()).update(sh)
         # Fix 4 and fix 3: weak evidence, only when a user task is
         # set. A short field (under about eight content words) is
         # checked at the 2-3 word n-gram level; a longer field
@@ -3592,7 +3806,8 @@ class TaintStore:
                 # the end see every matched digest. Every other
                 # key stops at its first weak hit, as before.
                 complete = key in _TIME_FIELDS or key == "body"
-                for leaf in leaf_list:
+                for leaf_idx, leaf in enumerate(leaf_list):
+                    is_numeric_leaf = key_leaf_is_numeric[key][leaf_idx]
                     if key in weak_other:
                         break
                     if key in found and not complete:
@@ -3640,8 +3855,14 @@ class TaintStore:
                         for reading in recovered
                     )
                     short_leaf = len(words) < 8 or plain_min_words < 8
-                    if known_short and (
-                        short_leaf or key not in ("body", "content")
+                    # Scalar JSON numbers are checked against fragments,
+                    # identifiers, and decoded readings, but not against
+                    # multi-word fix-4 n-grams (a float like 1100.0 must
+                    # not split on '.' into the two-word bigram "1100 0").
+                    if (
+                        known_short
+                        and not is_numeric_leaf
+                        and (short_leaf or key not in ("body", "content"))
                     ):
                         plain_grams: set[str] = set()
                         for reading in plain_readings:
@@ -3805,7 +4026,7 @@ class TaintStore:
             decoded_leaf_count = 0
             decode_truncated = False
             for key, value in arguments.items():
-                for leaf in leaves(value):
+                for leaf, _ in leaves(value):
                     variants, leaf_truncated = _decoded_variants(leaf)
                     decode_truncated = decode_truncated or leaf_truncated
                     if variants:
@@ -3848,7 +4069,11 @@ class TaintStore:
                 for key, matched in hits.items():
                     if len(matched) >= 2:
                         strong_hits.setdefault(key, set()).update(matched)
-            if decode_truncated and (known or known_shingles):
+            if decode_truncated and (
+                known
+                or known_shingles
+                or (self._user_task and (known_short or known_identifiers))
+            ):
                 # Encoded spans past the decode caps went unchecked:
                 # "no taint found" in those spans is not clean.
                 # Fail closed, like the hash budgets above. With no
