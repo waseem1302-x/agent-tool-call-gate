@@ -699,30 +699,13 @@ def test_callback_pending_reads_are_bounded(monkeypatch, tmp_path, policy_factor
 # --- F10: the wheel must ship the integrations package ----------------------
 
 
-def test_find_packages_includes_integrations():
+def test_packages_include_integrations():
     """The wheel must ship the integrations package (Phase 6 review,
-    Codex finding 10). Verified with real setuptools too (system
-    python3): find_packages(include=['agentgate*']) returned only
-    ['agentgate']; with 'integrations*' added it returns both. This
-    test guards the config with setuptools' own matching rule
-    (fnmatch on the package name) so it runs without setuptools
-    installed."""
-    import fnmatch
+    Codex finding 10)."""
     import tomllib
 
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    include = pyproject["tool"]["setuptools"]["packages"]["find"]["include"]
-    packages = [
-        entry.name
-        for entry in ROOT.iterdir()
-        if entry.is_dir() and (entry / "__init__.py").is_file()
-    ]
-    found = [
-        name
-        for name in packages
-        if any(fnmatch.fnmatchcase(name, pattern) for pattern in include)
-    ]
-    assert "integrations" in found
+    assert "integrations" in pyproject["tool"]["setuptools"]["packages"]
 
 
 # --- F11: an unknown tool must not share a policy tool's metric label ------

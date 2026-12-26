@@ -17,7 +17,7 @@ except ImportError:
     print('Missing dependency. Install: pip install "agent-tool-call-gate[langchain]"')
     raise SystemExit(1) from None
 
-from agentgate import Gate
+from agentgate import DEFAULT_POLICY, Gate
 from integrations import GateBlockedError, GateCallbackHandler
 
 
@@ -40,7 +40,7 @@ def main() -> None:
         return "sent"
 
     with tempfile.TemporaryDirectory(prefix="gate-integration-") as directory:
-        gate = Gate(ROOT / "policies/default.yaml", Path(directory) / "audit.db")
+        gate = Gate(DEFAULT_POLICY, Path(directory) / "audit.db")
         try:
             handler = GateCallbackHandler(gate, on_ask=lambda decision: True)
             config = {"callbacks": [handler]}

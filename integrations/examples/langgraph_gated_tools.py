@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
-from agentgate import Gate
+from agentgate import DEFAULT_POLICY, Gate
 from integrations import gated_tool_node
 
 
@@ -39,7 +39,7 @@ def main() -> None:
         return "deleted"
 
     with tempfile.TemporaryDirectory(prefix="gate-integration-") as directory:
-        gate = Gate(ROOT / "policies/default.yaml", Path(directory) / "audit.db")
+        gate = Gate(DEFAULT_POLICY, Path(directory) / "audit.db")
         try:
             graph = StateGraph(State)
             graph.add_node("tools", gated_tool_node(gate, [read_file, delete_file]))
