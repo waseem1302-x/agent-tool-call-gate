@@ -1,6 +1,7 @@
 import hashlib
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 from conftest import DEFAULT_POLICY
@@ -235,3 +236,26 @@ def test_pem_body_is_absent_from_audit_bytes(tmp_path):
     data = path.read_bytes()
     assert b"MIIEowIBAAKCAQEAFAKEBODY" not in data
     assert b"END RSA PRIVATE KEY" not in data
+
+
+def test_second_gate_is_refused_until_the_first_closes(tmp_path):
+    from agentgate import AuditError, Gate
+
+    path = tmp_path / "audit.db"
+    gate = Gate(DEFAULT_POLICY, path)
+    with pytest.raises(AuditError):
+        Gate(DEFAULT_POLICY, path)
+    gate.close()
+    Gate(DEFAULT_POLICY, path).close()
+
+
+def test_windows_lock_without_fcntl(tmp_path, monkeypatch):
+    from agentgate import Gate, audit
+
+    calls = []
+    msvcrt = SimpleNamespace(LK_NBLCK=2, locking=lambda *args: calls.append(args[1:]))
+    monkeypatch.setattr(audit, "fcntl", None)
+    monkeypatch.setattr(audit, "msvcrt", msvcrt, raising=False)
+    Gate(DEFAULT_POLICY, tmp_path / "audit.db").close()
+    assert calls == [(2, 1)]
+    assert (tmp_path / "audit.db.lock").exists()

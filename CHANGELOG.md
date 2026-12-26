@@ -4,6 +4,13 @@ All notable changes to agent-tool-call-gate. Every number below is measured
 in this repository, not estimated. See `docs/BENCHMARK_RESULTS.md` and
 `docs/FUZZ_RESULTS.md` for the full records.
 
+## Unreleased
+
+### Fixed
+
+- Import on Windows, where the POSIX-only `fcntl` module is missing. The
+  audit lock there uses `msvcrt` on a `<database>.lock` sidecar file.
+
 ## 0.3.3 - 2026-12-24
 
 ### Security

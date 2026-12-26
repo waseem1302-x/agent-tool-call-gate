@@ -24,3 +24,15 @@ jobs:
         run: python fuzz/run_fuzz.py --seed 20261202 --attacks 200 --benign 50 --max-seconds 20 --output /tmp/fuzz-results.json
       - name: Lint
         run: ruff check agentgate tests demo mcp_server fuzz integrations
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run audit tests
+        run: python -m pytest -q tests/test_audit.py
