@@ -6,6 +6,8 @@ import re
 import tomllib
 from pathlib import Path
 
+from agentgate import DEFAULT_POLICY, Policy
+
 PYPROJECT_PATH = Path(__file__).resolve().parents[1] / "pyproject.toml"
 
 
@@ -42,3 +44,13 @@ def test_optional_dependency_extras_mapping_and_bounds() -> None:
         for spec in specs:
             assert "==" not in spec, f"Extra {name!r} should not use exact pin: {spec!r}"
             assert ">=" in spec, f"Extra {name!r} should declare a lower bound: {spec!r}"
+
+
+def test_default_policy_ships_with_the_package() -> None:
+    with PYPROJECT_PATH.open("rb") as handle:
+        setuptools = tomllib.load(handle)["tool"]["setuptools"]
+    assert "agentgate.policies" in setuptools["packages"]
+    assert setuptools["package-dir"] == {"agentgate.policies": "policies"}
+    assert setuptools["package-data"] == {"agentgate.policies": ["default.yaml"]}
+    assert DEFAULT_POLICY == PYPROJECT_PATH.parent / "policies" / "default.yaml"
+    assert Policy.load(DEFAULT_POLICY).tools

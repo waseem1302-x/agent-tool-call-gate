@@ -321,6 +321,9 @@ print("tools:", sorted(policy.tools))
 print("policy hash:", policy.policy_hash)
 ```
 
+`agentgate.DEFAULT_POLICY` is the path of the default policy that ships
+with the package, so `Gate(DEFAULT_POLICY)` works after `pip install`.
+
 Attributes: `version`, `default_action`, `ask_threshold`,
 `max_calls`, `max_cost`, `tools` (mapping of tool name to rule),
 `credentials` and `pii` (named regex patterns),

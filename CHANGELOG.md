@@ -6,6 +6,11 @@ in this repository, not estimated. See `docs/BENCHMARK_RESULTS.md` and
 
 ## Unreleased
 
+### Added
+
+- Ship the default policy in the PyPI package. `agentgate.DEFAULT_POLICY`
+  is its path, and the installed integration examples now find it.
+
 ### Fixed
 
 - Import on Windows, where the POSIX-only `fcntl` module is missing. The
