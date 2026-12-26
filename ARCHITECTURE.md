@@ -498,7 +498,8 @@ crash cannot leave a half-written entry. If an audit write fails (disk full,
 read-only file, permission error), `Gate.evaluate` and `Gate.resolve` raise
 `AuditError` and no verdict is returned: the gate fails closed rather than
 deciding without a record. The gate is single-writer; sharing one database file
-between two processes or instances is unsupported.
+between two processes or instances is unsupported. On Windows the lock is held on
+a `<database>.lock` file next to the database.
 
 A `resolution` entry records a human decision on an `ask` call: `call_id`,
 `approved` (0/1), `approver` (text), `ts`. `Gate.resolve()` appends a resolution
