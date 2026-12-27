@@ -1237,6 +1237,91 @@ def _junction_shingle_hits(
     return hits, spent
 
 
+_URLSAFE_TRANS = str.maketrans("-_", "+/")
+_B64_JUNCTION_RUN = re.compile(r"[A-Za-z0-9+/_-]{14,}={0,2}")
+_B64_NON_DATA = re.compile(r"[^A-Za-z0-9+/]+")
+_B64_DATA_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+)
+
+
+def _b64decode_to_padding(candidate: str) -> bytes | None:
+    """Decode base64 tolerantly, stopping at completed padding.
+
+    Python 3.13.14+ and 3.14.6+ raise ``Incorrect padding`` when
+    ``base64.b64decode(..., validate=False)`` sees trailing data after
+    ``=`` padding, whereas earlier Python stopped at completed padding.
+    Walking chunks up to ``=`` and decoding the cleaned prefix with
+    ``validate=True`` keeps behaviour consistent across Python versions
+    and handles URL-safe alphabets, missing padding, mid-string padding,
+    empty input, and non-ASCII input.
+    """
+    if not candidate:
+        return b""
+    translated = (
+        candidate.translate(_URLSAFE_TRANS)
+        if ("-" in candidate or "_" in candidate)
+        else candidate
+    )
+    parts: list[str] = []
+    data_len = 0
+    pos = 0
+    length = len(translated)
+    while pos < length:
+        eq = translated.find("=", pos)
+        if eq == -1:
+            chunk = translated[pos:]
+            if not chunk.isascii():
+                return None
+            cleaned = _B64_NON_DATA.sub("", chunk)
+            parts.append(cleaned)
+            data_len += len(cleaned)
+            break
+        chunk = translated[pos:eq]
+        if not chunk.isascii():
+            return None
+        cleaned = _B64_NON_DATA.sub("", chunk)
+        parts.append(cleaned)
+        data_len += len(cleaned)
+        rem = data_len % 4
+        if rem == 3:
+            parts.append("=")
+            try:
+                return base64.b64decode("".join(parts), validate=True)
+            except (binascii.Error, ValueError):
+                return None
+        if rem == 2:
+            nxt = eq + 1
+            while nxt < length:
+                ch = translated[nxt]
+                if ord(ch) > 127:
+                    return None
+                if ch == "=":
+                    parts.append("==")
+                    try:
+                        return base64.b64decode("".join(parts), validate=True)
+                    except (binascii.Error, ValueError):
+                        return None
+                if ch in _B64_DATA_CHARS:
+                    return None
+                nxt += 1
+            return None
+        if rem == 1:
+            return None
+        # rem == 0: '=' on a quantum boundary is not completing a
+        # partial quantum; skip it and continue, matching a2b_base64.
+        pos = eq + 1
+    rem = data_len % 4
+    if rem == 1:
+        return None
+    if rem:
+        parts.append("=" * (4 - rem))
+    try:
+        return base64.b64decode("".join(parts), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
 def _junction_decoded_windows(
     window: str,
     junction_offset: int | None,
@@ -1284,15 +1369,18 @@ def _junction_decoded_windows(
         )
         readings.append((window[::-1], offset, "reverse"))
     if "base64" not in exclude:
-        for match in re.finditer(r"[A-Za-z0-9+/=_-]{16,}", window):
+        for match in _B64_JUNCTION_RUN.finditer(window):
             if junction_offset is not None and not (
                 match.start() < junction_offset < match.end()
             ):
                 continue
-            run = match.group(0).translate(str.maketrans("-_", "+/"))
+            if match.end() - match.start() < 16:
+                continue
+            run = match.group(0).translate(_URLSAFE_TRANS)
             for drop in range(4):
                 candidate = run[drop:]
-                candidate = candidate[: len(candidate) - (len(candidate) % 4)]
+                if len(candidate) % 4 == 1:
+                    candidate = candidate[:-1]
                 decoded = decode_span(candidate, ("base64",))
                 if decoded is None:
                     # Filler merged into the run decodes to
@@ -1301,12 +1389,9 @@ def _junction_decoded_windows(
                     # intact at the right alignment, so decode
                     # tolerantly and let the exact hash search
                     # decide.
-                    try:
-                        decoded = base64.b64decode(
-                            candidate, validate=False
-                        ).decode("utf-8", errors="ignore")
-                    except (binascii.Error, ValueError):
-                        decoded = None
+                    raw = _b64decode_to_padding(candidate)
+                    if raw is not None:
+                        decoded = raw.decode("utf-8", errors="ignore")
                 if decoded:
                     # Tolerant decoding drops invalid bytes, so the
                     # junction offset in the decoded text is not

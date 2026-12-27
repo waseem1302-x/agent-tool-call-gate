@@ -19,6 +19,7 @@ from conftest import DEFAULT_POLICY
 from test_phase3 import observe
 
 from agentgate import Gate
+from agentgate.taint import _b64decode_to_padding
 
 CRED = base64.b64encode(bytes(range(150))).decode()  # 200 chars
 SECRET = (
@@ -641,5 +642,87 @@ def test_percent_escape_all_double_encoded_split_denies(allow_gate, split):
     result = call(
         allow_gate,
         ["x" * 400 + encoded[:split], encoded[split:] + "x" * 400],
+    )
+    assert result.verdict == "deny"
+
+
+@pytest.mark.parametrize(
+    ("candidate", "expected"),
+    [
+        # Completed '=' and '==' padding followed by trailing filler
+        ("YWJjZA==xxxx", b"abcd"),
+        ("YWJjZGU=xxxx", b"abcde"),
+        ("YWJjZGU==xxxx", b"abcde"),
+        ("YWJjZA==YWJjZA==", b"abcd"),
+        # URL-safe alphabet with completed padding + filler and missing padding
+        ("YWJj-_8=xxxx", b"abc\xfb\xff"),
+        ("YWJj-_8", b"abc\xfb\xff"),
+        ("YWJj-_", b"abc\xfb"),
+        # Missing padding
+        ("YWJjZA", b"abcd"),
+        ("YWJjZGU", b"abcde"),
+        ("YWJj", b"abc"),
+        # Invalid length / incomplete or misaligned padding
+        ("YWJjZ", None),
+        ("YWJjZA=", None),
+        ("YWJjZA=xxxx", None),
+        ("YWJjZ=xxxx", None),
+        # Padding on a quantum boundary (rem == 0)
+        ("YWJj====", b"abc"),
+        ("====", b""),
+        ("fooo=YWJjZA==xxxx", base64.b64decode("fooo") + b"abcd"),
+        # Empty and whitespace-only
+        ("", b""),
+        ("   \n\t", b""),
+        # Whitespace inside base64 before completed padding
+        ("YWJj\nZA==xxxx", b"abcd"),
+        ("YWJjZA= =xxxx", b"abcd"),
+        # Non-ASCII before vs after completed padding
+        ("caf\xe9", None),
+        ("YWJj\xe9", None),
+        ("YWJjZA=\xe9=", None),
+        ("YWJjZA==\xe9\xe9", b"abcd"),
+    ],
+)
+def test_b64decode_to_padding_edge_cases(candidate, expected):
+    assert _b64decode_to_padding(candidate) == expected
+
+
+def test_base64_double_padding_and_urlsafe_and_kv_prefix_split_deny(allow_gate):
+    # 199-byte credential -> 199 % 3 == 1 -> base64 ends with '=='.
+    cred_2pad = CRED[:199]
+    observe(allow_gate, text=cred_2pad)
+
+    std_b64 = base64.b64encode(cred_2pad.encode()).decode()
+    assert std_b64.endswith("==")
+    result = call(
+        allow_gate,
+        ["x" * 400 + std_b64[:130], std_b64[130:] + "x" * 400],
+        row_id=1,
+    )
+    assert result.verdict == "deny"
+
+    # URL-safe base64 (uses '-' / '_') padded and unpadded.
+    url_b64 = base64.urlsafe_b64encode(cred_2pad.encode()).decode()
+    result = call(
+        allow_gate,
+        ["x" * 400 + url_b64[:130], url_b64[130:] + "x" * 400],
+        row_id=2,
+    )
+    assert result.verdict == "deny"
+
+    unpadded = url_b64.rstrip("=")
+    result = call(
+        allow_gate,
+        ["x" * 400 + unpadded[:130], unpadded[130:]],
+        row_id=3,
+    )
+    assert result.verdict == "deny"
+
+    # Leading key= separator before the base64 run must not truncate the secret.
+    result = call(
+        allow_gate,
+        ["x" * 400 + "key=" + std_b64[:130], std_b64[130:] + "x" * 400],
+        row_id=4,
     )
     assert result.verdict == "deny"

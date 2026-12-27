@@ -42,3 +42,9 @@ def test_ci_contributing_and_readme_lint_the_same_directories():
     assert _lint_scope(workflow) == LINT_SCOPE
     assert _lint_scope(contributing) == LINT_SCOPE
     assert _lint_scope(readme) == LINT_SCOPE
+
+
+def test_ci_tests_supported_python_versions():
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    for version in ('"3.12"', '"3.13"', '"3.14"'):
+        assert version in workflow
