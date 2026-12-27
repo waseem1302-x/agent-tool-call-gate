@@ -33,6 +33,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt
-      - name: Run audit tests
-        run: python -m pytest -q tests/test_audit.py
+        run: pip install -r requirements-dev.txt -r demo/requirements-demo.txt
+      - name: Run audit and demo tests
+        run: python -m pytest -q tests/test_audit.py tests/test_demo.py

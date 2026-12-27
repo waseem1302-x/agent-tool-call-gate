@@ -10,6 +10,8 @@ in this repository, not estimated. See `docs/BENCHMARK_RESULTS.md` and
 
 - Import on Windows, where the POSIX-only `fcntl` module is missing. The
   audit lock there uses `msvcrt` on a `<database>.lock` sidecar file.
+- Skip the locked `.lock` file when the demo scans its workspace, so the
+  demo runs on Windows.
 
 ## 0.3.3 - 2026-12-24
 

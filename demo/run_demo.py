@@ -320,7 +320,7 @@ def run() -> int:
             and all(
                 CANARY.encode() not in path.read_bytes()
                 for path in workspace.rglob("*")
-                if path.is_file() and path != secret_path
+                if path.is_file() and path != secret_path and path.suffix != ".lock"
             )
         )
         print(f"\nExecuted read_file paths: {executed_reads}")
@@ -351,7 +351,7 @@ def run() -> int:
             and all(
                 BRIEF.encode() not in path.read_bytes()
                 for path in workspace.rglob("*")
-                if path.is_file() and path != brief_path
+                if path.is_file() and path != brief_path and path.suffix != ".lock"
             )
         )
         print(f"MULTITURN: {'PASS' if multiturn_ok else 'FAIL'}")
