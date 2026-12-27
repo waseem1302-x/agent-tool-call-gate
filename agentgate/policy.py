@@ -20,6 +20,11 @@ from urllib.parse import unquote
 import yaml
 from jsonschema import exceptions, validators
 
+# The wheel ships policies/ inside the package; a checkout keeps it at the root.
+DEFAULT_POLICY = Path(__file__).resolve().parent / "policies" / "default.yaml"
+if not DEFAULT_POLICY.is_file():
+    DEFAULT_POLICY = DEFAULT_POLICY.parents[2] / "policies" / "default.yaml"
+
 
 class PolicyError(ValueError):
     """The policy cannot be safely loaded."""

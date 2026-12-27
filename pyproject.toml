@@ -29,5 +29,9 @@ Homepage = "https://github.com/waseem1302-x/agent-tool-call-gate"
 Source = "https://github.com/waseem1302-x/agent-tool-call-gate"
 Issues = "https://github.com/waseem1302-x/agent-tool-call-gate/issues"
 
-[tool.setuptools.packages.find]
-include = ["agentgate*", "integrations*"]
+[tool.setuptools]
+packages = ["agentgate", "agentgate.policies", "integrations", "integrations.examples"]
+package-dir = {"agentgate.policies" = "policies"}
+
+[tool.setuptools.package-data]
+"agentgate.policies" = ["default.yaml"]

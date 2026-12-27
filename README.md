@@ -92,7 +92,8 @@ tools:
 ```
 
 A fuller policy with argument schemas, budgets and restricted data sources
-ships in [policies/default.yaml](https://github.com/waseem1302-x/agent-tool-call-gate/blob/main/policies/default.yaml).
+ships in [policies/default.yaml](https://github.com/waseem1302-x/agent-tool-call-gate/blob/main/policies/default.yaml),
+available after install as `agentgate.DEFAULT_POLICY`.
 
 ## Quickstart
 

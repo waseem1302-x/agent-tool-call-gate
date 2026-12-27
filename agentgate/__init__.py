@@ -5,10 +5,11 @@ from .decision_log import configure_decision_logging, get_decision_logger
 from .gate import Gate
 from .metrics import Metrics
 from .models import Decision, ToolCall
-from .policy import Policy, PolicyError
+from .policy import DEFAULT_POLICY, Policy, PolicyError
 from .tracing import TRACING_AVAILABLE
 
 __all__ = [
+    "DEFAULT_POLICY",
     "TRACING_AVAILABLE",
     "AuditError",
     "Decision",
